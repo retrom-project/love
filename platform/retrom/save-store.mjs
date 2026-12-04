@@ -3,6 +3,14 @@
 export const maxSaveFiles = 4096;
 export const maxSaveRawBytes = 44 * 1024 * 1024;
 
+export function isUint8Array(value) {
+  return ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === "[object Uint8Array]";
+}
+
+export function cloneUint8Array(value) {
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+}
+
 export function normalizeSavePath(path) {
   if (typeof path !== "string") {
     throw new Error("LOVE_SAVE_PATH_INVALID");
@@ -14,7 +22,7 @@ export function normalizeSavePath(path) {
   if (
     !clean ||
     clean.length > 4096 ||
-    /[\\:\x00-\x1f]/.test(clean) ||
+    /[\\:\x00-\x1f\x7f]/.test(clean) ||
     clean.split("/").some((part) => !part || part === "." || part === "..")
   ) {
     throw new Error("LOVE_SAVE_PATH_INVALID");
@@ -40,13 +48,13 @@ export class SaveStore {
       }
       const [rawPath, rawBytes] = entry;
       const clean = normalizeSavePath(rawPath);
-      if (!(rawBytes instanceof Uint8Array)) {
+      if (!isUint8Array(rawBytes)) {
         throw new Error("LOVE_SAVE_INVALID");
       }
       if (this.files.has(clean)) {
         throw new Error("LOVE_SAVE_INVALID");
       }
-      this.files.set(clean, rawBytes.slice());
+      this.files.set(clean, cloneUint8Array(rawBytes));
     }
     this.checkLimits();
   }
@@ -72,7 +80,7 @@ export class SaveStore {
 
   write(path, bytes) {
     const clean = normalizeSavePath(path);
-    const copy = bytes instanceof Uint8Array ? bytes.slice() : new Uint8Array(bytes);
+    const copy = isUint8Array(bytes) ? cloneUint8Array(bytes) : new Uint8Array(bytes);
     const prev = this.files.get(clean);
     if (
       prev &&

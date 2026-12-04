@@ -2,7 +2,7 @@
 // love-host-v1 bridge connecting Retrom love-web adapter to the LÖVE 11.5 Emscripten WASM core.
 
 import {createGamepadBridge} from "./gamepad.mjs";
-import {SaveStore} from "./save-store.mjs";
+import {SaveStore, cloneUint8Array, isUint8Array} from "./save-store.mjs";
 
 export const abi = "love-host-v1";
 
@@ -216,17 +216,23 @@ export async function create(options) {
     }
     try {
       const result = readFile(entry.path, offset, length);
-      if (result instanceof Uint8Array) {
-        mod.HEAPU8.set(result, dataPtr);
-        finishContentRead(2, result.byteLength);
+      if (isUint8Array(result)) {
+        const bytes = result instanceof Uint8Array ? result : cloneUint8Array(result);
+        mod.HEAPU8.set(bytes, dataPtr);
+        finishContentRead(2, bytes.byteLength);
         return;
       }
       Promise.resolve(result).then(
-        (bytes) => {
+        (raw) => {
           if (stopped || !mod) {
             finishContentRead(-2, 0);
             return;
           }
+          if (!isUint8Array(raw)) {
+            finishContentRead(-1, 0);
+            return;
+          }
+          const bytes = raw instanceof Uint8Array ? raw : cloneUint8Array(raw);
           mod.HEAPU8.set(bytes, dataPtr);
           finishContentRead(2, bytes.byteLength);
         },

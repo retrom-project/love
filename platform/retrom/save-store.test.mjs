@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 
-import {SaveStore, maxSaveFiles, maxSaveRawBytes, normalizeSavePath} from "./save-store.mjs";
+import {
+  SaveStore,
+  isUint8Array,
+  maxSaveFiles,
+  maxSaveRawBytes,
+  normalizeSavePath,
+} from "./save-store.mjs";
 
 test("normalizeSavePath preserves case and strips leading slashes", () => {
-  assert.equal(normalizeSavePath("/love/Gravity Circuit/Save1.sav"), "love/Gravity Circuit/Save1.sav");
-  assert.equal(normalizeSavePath("love/Balatro/1/profile.jkr"), "love/Balatro/1/profile.jkr");
+  assert.equal(normalizeSavePath("/love/Example Game/Save1.sav"), "love/Example Game/Save1.sav");
+  assert.equal(normalizeSavePath("love/CardDemo/1/profile.sav"), "love/CardDemo/1/profile.sav");
   assert.throws(() => normalizeSavePath(""), /LOVE_SAVE_PATH_INVALID/);
   assert.throws(() => normalizeSavePath("../escape"), /LOVE_SAVE_PATH_INVALID/);
   assert.throws(() => normalizeSavePath("a/./b"), /LOVE_SAVE_PATH_INVALID/);
   assert.throws(() => normalizeSavePath("a\\b"), /LOVE_SAVE_PATH_INVALID/);
   assert.throws(() => normalizeSavePath("C:foo"), /LOVE_SAVE_PATH_INVALID/);
   assert.throws(() => normalizeSavePath("bad\x00name"), /LOVE_SAVE_PATH_INVALID/);
+  assert.throws(() => normalizeSavePath("bad\x7fname"), /LOVE_SAVE_PATH_INVALID/);
 });
 
 test("SaveStore tracks case-sensitive saves, revisions, acknowledge, and clean restore", () => {
@@ -81,4 +89,39 @@ test("SaveStore enforces file count and raw byte limits", () => {
     many.write(`love/Many/f${i}.dat`, new Uint8Array([1]));
   }
   assert.throws(() => many.write("love/Many/overflow.dat", new Uint8Array([1])), /LOVE_SAVE_LIMIT/);
+});
+
+test("SaveStore accepts cross-realm Uint8Array instances on restore and write", () => {
+  const foreignFull = vm.runInNewContext("new Uint8Array([10, 20, 30, 40, 50])");
+  const foreignSlice = vm.runInNewContext("new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 4)");
+  const foreignNonU8 = vm.runInNewContext("new Uint16Array([1, 2])");
+
+  assert.equal(foreignFull instanceof Uint8Array, false);
+  assert.equal(isUint8Array(foreignFull), true);
+  assert.equal(isUint8Array(foreignSlice), true);
+  assert.equal(isUint8Array(foreignNonU8), false);
+
+  const store = new SaveStore("cross-realm", [
+    ["love/Demo/full.sav", foreignFull],
+    ["love/Demo/slice.sav", foreignSlice],
+  ]);
+  assert.deepEqual(store.status(), {progress: true, revision: "0", changed: false});
+  const entries = store.entries();
+  assert.equal(entries[0].bytes instanceof Uint8Array, true);
+  assert.deepEqual(Array.from(entries[0].bytes), [10, 20, 30, 40, 50]);
+  assert.equal(entries[1].bytes instanceof Uint8Array, true);
+  assert.deepEqual(Array.from(entries[1].bytes), [2, 3, 4]);
+
+  const foreignUpdate = vm.runInNewContext("new Uint8Array([7, 8, 9])");
+  store.write("love/Demo/updated.sav", foreignUpdate);
+  const exported = store.export();
+  const updated = exported.files.find(([p]) => p === "love/Demo/updated.sav");
+  assert.ok(updated);
+  assert.equal(updated[1] instanceof Uint8Array, true);
+  assert.deepEqual(Array.from(updated[1]), [7, 8, 9]);
+
+  assert.throws(
+    () => new SaveStore("cross-realm", [["love/Demo/bad.sav", foreignNonU8]]),
+    /LOVE_SAVE_INVALID/,
+  );
 });
