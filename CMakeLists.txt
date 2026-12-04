@@ -53,7 +53,7 @@ else()
 	set(LOVE_TARGET_PLATFORM x86)
 endif()
 
-if(APPLE)
+if(APPLE OR EMSCRIPTEN)
 	option(LOVE_JIT "Use LuaJIT" FALSE)
 else()
 	option(LOVE_JIT "Use LuaJIT" TRUE)
@@ -83,9 +83,47 @@ if(POLICY CMP0063)
 	cmake_policy(SET CMP0063 NEW)
 endif()
 
-find_package(OpenGL)
+if(NOT EMSCRIPTEN)
+	find_package(OpenGL)
+endif()
 
-if(MEGA)
+if(EMSCRIPTEN)
+	if(NOT RETROM_DEPS_PREFIX)
+		message(FATAL_ERROR "RETROM_DEPS_PREFIX must point to staged static deps (lua, libffi, cffi-lua, libtheoradec)")
+	endif()
+
+	add_definitions(-DHAS_SOCKLEN_T -DLOVE_RETROM_CFFI=1)
+
+	set(LOVE_EM_PORTS
+		--use-port=sdl2
+		--use-port=freetype
+		--use-port=zlib
+		--use-port=ogg
+		--use-port=vorbis
+		--use-port=mpg123
+		--use-port=libmodplug
+	)
+	add_compile_options(${LOVE_EM_PORTS} -pthread -fexceptions)
+
+	set(EMSDK_WASMFS_INCLUDE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
+	if(NOT EXISTS "${EMSDK_WASMFS_INCLUDE}/wasmfs.h" AND DEFINED ENV{EMSDK})
+		set(EMSDK_WASMFS_INCLUDE "$ENV{EMSDK}/upstream/emscripten/system/lib/wasmfs")
+	endif()
+
+	set(LOVE_LUA_LIBRARY "${RETROM_DEPS_PREFIX}/lib/liblua.a")
+	set(LOVE_LUA_INCLUDE_DIR "${RETROM_DEPS_PREFIX}/include")
+
+	set(LOVE_INCLUDE_DIRS
+		"${RETROM_DEPS_PREFIX}/include"
+		"${EMSDK_WASMFS_INCLUDE}"
+	)
+	set(LOVE_LINK_LIBRARIES
+		"${RETROM_DEPS_PREFIX}/lib/libcffi_lua.a"
+		"${RETROM_DEPS_PREFIX}/lib/libffi.a"
+		"${RETROM_DEPS_PREFIX}/lib/libtheoradec.a"
+		"${LOVE_LUA_LIBRARY}"
+	)
+elseif(MEGA)
 	# LOVE_MSVC_DLLS contains runtime DLLs that should be bundled with the love
 	# binary (in e.g. the installer). Example: msvcp140.dll.
 	set(LOVE_MSVC_DLLS ${MEGA_MSVC_DLLS})
@@ -1754,6 +1792,15 @@ set(LOVE_LIB_SRC
 	${LOVE_SRC_MODULE_WINDOW}
 )
 
+if(EMSCRIPTEN)
+	set(LOVE_LIB_SRC ${LOVE_LIB_SRC}
+		src/retrom_glsl_lower.cpp
+		src/retrom_glsl_lower.h
+		src/retrom_luajit_compat.c
+		src/retrom_luajit_compat.h
+	)
+endif()
+
 include_directories(
 	BEFORE
 	src
@@ -1785,7 +1832,11 @@ if(MSVC OR MINGW)
 	endif()
 endif()
 
-add_library(${LOVE_LIB_NAME} SHARED ${LOVE_LIB_SRC} ${LOVE_RC})
+if(EMSCRIPTEN)
+	add_library(${LOVE_LIB_NAME} STATIC ${LOVE_LIB_SRC} ${LOVE_RC})
+else()
+	add_library(${LOVE_LIB_NAME} SHARED ${LOVE_LIB_SRC} ${LOVE_RC})
+endif()
 set_target_properties(${LOVE_LIB_NAME} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_link_libraries(${LOVE_LIB_NAME} ${LOVE_LINK_LIBRARIES} ${LOVE_3P})
 
@@ -1801,9 +1852,60 @@ endif()
 #
 # love (executable)
 #
-add_executable(${LOVE_EXE_NAME} WIN32 src/love.cpp ${LOVE_RC})
-target_link_libraries(${LOVE_EXE_NAME} ${LOVE_LIB_NAME})
-set_target_properties(${LOVE_EXE_NAME} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(EMSCRIPTEN)
+	set_source_files_properties(src/retrom_wasmfs.cpp PROPERTIES COMPILE_FLAGS "-std=c++17")
+	add_executable(${LOVE_EXE_NAME}
+		src/love.cpp
+		src/retrom_host.cpp
+		src/retrom_wasmfs.cpp
+	)
+	target_link_libraries(${LOVE_EXE_NAME} ${LOVE_LIB_NAME})
+	set_target_properties(${LOVE_EXE_NAME} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+	target_link_options(${LOVE_EXE_NAME} PRIVATE
+		${LOVE_EM_PORTS}
+		-pthread
+		-fexceptions
+		-lopenal
+		-sENVIRONMENT=web,worker
+		-sMODULARIZE=1
+		-sEXPORT_ES6=1
+		-sMIN_SAFARI_VERSION=170000
+		-sMIN_CHROME_VERSION=117
+		-sMIN_FIREFOX_VERSION=118
+		-sMIN_WEBGL_VERSION=2
+		-sMAX_WEBGL_VERSION=2
+		-sFULL_ES2=1
+		-sFULL_ES3=1
+		-sALLOW_MEMORY_GROWTH=1
+		-sINITIAL_MEMORY=134217728
+		-sMAXIMUM_MEMORY=1073741824
+		-sSTACK_SIZE=2097152
+		-sDEFAULT_PTHREAD_STACK_SIZE=2097152
+		-sPROXY_TO_PTHREAD=1
+		-sPTHREAD_POOL_SIZE=16
+		-sOFFSCREEN_FRAMEBUFFER=1
+		-sWASMFS=1
+		-sEXIT_RUNTIME=0
+		-sINCOMING_MODULE_JS_API=ENVIRONMENT,arguments,canvas,dynamicLibraries,elementPointerLock,instantiateWasm,locateFile,mainScriptUrlOrBlob,monitorRunDependencies,noExitRuntime,noInitialRun,onAbort,onExit,onRuntimeInitialized,postRun,preInit,preRun,print,printErr,setStatus,statusMessage,stderr,stdin,stdout,thisProgram,wasm,wasmBinary,websocket
+		-sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,HEAP32,UTF8ToString,stringToNewUTF8,stringToUTF8,PThread,callMain
+		-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_retrom_set_paused,_retrom_request_shutdown,_retrom_remove_event_listeners,_retrom_get_frame_count,_retrom_set_desktop_size,_retrom_set_master_volume,_retrom_set_gamepad_state,_retrom_release_all_gamepads,_retrom_host_request_screenshot,_retrom_host_get_screenshot_status,_retrom_host_get_screenshot_ptr,_retrom_host_get_screenshot_width,_retrom_host_get_screenshot_height,_retrom_host_free_screenshot,_retrom_content_init_shared,_retrom_content_data_ptr,_retrom_content_add_file,_retrom_save_seed_file,_retrom_save_flush_all,_retrom_openal_resume_all,_retrom_openal_suspend_all,_retrom_openal_close_all
+		--js-library=${CMAKE_CURRENT_LIST_DIR}/platform/retrom/retrom_library.js
+	)
+
+	set(LOVE_INSTALL_DIR "" CACHE PATH "Install directory for love wasm artifacts")
+	if(LOVE_INSTALL_DIR)
+		install(
+			FILES
+				${CMAKE_CURRENT_BINARY_DIR}/love.js
+				${CMAKE_CURRENT_BINARY_DIR}/love.wasm
+			DESTINATION ${LOVE_INSTALL_DIR}
+		)
+	endif()
+else()
+	add_executable(${LOVE_EXE_NAME} WIN32 src/love.cpp ${LOVE_RC})
+	target_link_libraries(${LOVE_EXE_NAME} ${LOVE_LIB_NAME})
+	set_target_properties(${LOVE_EXE_NAME} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+endif()
 
 if(MSVC OR MINGW)
 	add_executable(${LOVE_CONSOLE_EXE_NAME} src/love.cpp ${LOVE_RC})

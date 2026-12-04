@@ -31,6 +31,12 @@
 #include "common/ios.h"
 #endif
 
+#ifdef LOVE_EMSCRIPTEN
+#include <emscripten/html5_webgl.h>
+#include "retrom_host.h"
+static int g_em_vsync = 1;
+#endif
+
 // C++
 #include <iostream>
 #include <vector>
@@ -243,6 +249,10 @@ std::vector<Window::ContextAttribs> Window::getContextAttribsList() const
 	// Do we want a debug context?
 	bool debug = love::graphics::isDebugEnabled();
 
+#ifdef LOVE_EMSCRIPTEN
+	return std::vector<ContextAttribs>{{3, 0, true, debug}};
+#endif
+
 	const char *preferGL2hint = SDL_GetHint("LOVE_GRAPHICS_USE_GL2");
 	bool preferGL2 = (preferGL2hint != nullptr && preferGL2hint[0] != '0');
 
@@ -292,12 +302,23 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 	{
 		if (context)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			EMSCRIPTEN_WEBGL_CONTEXT_HANDLE old_ctx =
+				static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(context));
+			emscripten_webgl_make_context_current(0);
+			emscripten_webgl_destroy_context(old_ctx);
+#else
 			SDL_GL_DeleteContext(context);
+#endif
 			context = nullptr;
 		}
 
 		if (window)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			// Synchronously detach main-thread HTML5 DOM listeners before freeing SDL_WindowData*.
+			retrom_remove_event_listeners_sync();
+#endif
 			SDL_DestroyWindow(window);
 			SDL_FlushEvent(SDL_WINDOWEVENT);
 			window = nullptr;
@@ -315,20 +336,63 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 		love::macosx::setWindowSRGBColorSpace(window);
 #endif
 
+#ifdef LOVE_EMSCRIPTEN
+		EmscriptenWebGLContextAttributes wgl_attrs;
+		emscripten_webgl_init_context_attributes(&wgl_attrs);
+		wgl_attrs.alpha = EM_FALSE;
+		wgl_attrs.depth = depth > 0 ? EM_TRUE : EM_FALSE;
+		wgl_attrs.stencil = stencil ? EM_TRUE : EM_FALSE;
+		wgl_attrs.antialias = msaa > 0 ? EM_TRUE : EM_FALSE;
+		wgl_attrs.premultipliedAlpha = EM_FALSE;
+		wgl_attrs.preserveDrawingBuffer = EM_FALSE;
+		wgl_attrs.majorVersion = 2;
+		wgl_attrs.minorVersion = 0;
+		wgl_attrs.enableExtensionsByDefault = EM_TRUE;
+		wgl_attrs.explicitSwapControl = EM_TRUE;
+		wgl_attrs.proxyContextToMainThread = EMSCRIPTEN_WEBGL_CONTEXT_PROXY_FALLBACK;
+		wgl_attrs.renderViaOffscreenBackBuffer = EM_TRUE;
+
+		EMSCRIPTEN_WEBGL_CONTEXT_HANDLE wgl_ctx = emscripten_webgl_create_context("#canvas", &wgl_attrs);
+		if (wgl_ctx > 0)
+		{
+			if (emscripten_webgl_make_context_current(wgl_ctx) == EMSCRIPTEN_RESULT_SUCCESS)
+				context = reinterpret_cast<SDL_GLContext>(static_cast<uintptr_t>(wgl_ctx));
+			else
+			{
+				emscripten_webgl_destroy_context(wgl_ctx);
+				contexterror = "emscripten_webgl_make_context_current failed";
+			}
+		}
+		else
+		{
+			contexterror = "emscripten_webgl_create_context failed";
+		}
+#else
 		context = SDL_GL_CreateContext(window);
 
 		if (!context)
 			contexterror = std::string(SDL_GetError());
+#endif
 
 		// Make sure the context's version is at least what we requested.
 		if (context && !checkGLVersion(attribs, glversion))
 		{
+#ifdef LOVE_EMSCRIPTEN
+			EMSCRIPTEN_WEBGL_CONTEXT_HANDLE bad_ctx =
+				static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(context));
+			emscripten_webgl_make_context_current(0);
+			emscripten_webgl_destroy_context(bad_ctx);
+#else
 			SDL_GL_DeleteContext(context);
+#endif
 			context = nullptr;
 		}
 
 		if (!context)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			retrom_remove_event_listeners_sync();
+#endif
 			SDL_DestroyWindow(window);
 			window = nullptr;
 			return false;
@@ -438,11 +502,20 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 	// Use the desktop resolution if a width or height of 0 is specified.
 	if (width == 0 || height == 0)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		retrom_get_desktop_size(&width, &height);
+#else
 		SDL_DisplayMode mode = {};
 		SDL_GetDesktopDisplayMode(f.display, &mode);
 		width = mode.w;
 		height = mode.h;
+#endif
 	}
+
+#ifdef LOVE_EMSCRIPTEN
+	// Browser fullscreen is managed by the Retrom host shell, never SDL fullscreen.
+	f.fullscreen = false;
+#endif
 
 	Uint32 sdlflags = SDL_WINDOW_OPENGL;
 
@@ -511,6 +584,34 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 			x = y = SDL_WINDOWPOS_UNDEFINED_DISPLAY(f.display);
 	}
 
+#ifdef LOVE_EMSCRIPTEN
+	// Emscripten owns a single browser #canvas backed by main-thread HTML5 DOM
+	// listeners referencing SDL_WindowData*. Re-applying setMode() in place avoids
+	// destroying/recreating SDL_Window (which would trigger main-thread UAF and
+	// break mouse input or crash when restored settings invoke love.window.setMode).
+	if (window && context)
+	{
+		SDL_SetWindowSize(window, width, height);
+		SDL_SetWindowMinimumSize(window, f.minwidth, f.minheight);
+		setMouseGrab(mouseGrabbed);
+		setVSync(f.vsync);
+		updateSettings(f, false);
+
+		if (graphics.get())
+		{
+			double scaledw, scaledh;
+			fromPixels((double) pixelWidth, (double) pixelHeight, scaledw, scaledh);
+			if (graphics->isCreated())
+				graphics->setViewportSize((int) scaledw, (int) scaledh, pixelWidth, pixelHeight);
+			else
+				graphics->setMode((int) scaledw, (int) scaledh, pixelWidth, pixelHeight, f.stencil);
+		}
+
+		retrom_notify_size(pixelWidth, pixelHeight);
+		return true;
+	}
+#endif
+
 	close();
 
 	if (!createWindowAndContext(x, y, width, height, sdlflags, f.msaa, f.stencil, f.depth))
@@ -541,6 +642,10 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 		graphics->setMode((int) scaledw, (int) scaledh, pixelWidth, pixelHeight, f.stencil);
 	}
 
+#ifdef LOVE_EMSCRIPTEN
+	retrom_notify_size(pixelWidth, pixelHeight);
+#endif
+
 	// Set fullscreen when user requested it before.
 	// See above for explanation.
 #ifdef LOVE_ANDROID
@@ -567,6 +672,10 @@ bool Window::onSizeChanged(int width, int height)
 		fromPixels((double) pixelWidth, (double) pixelHeight, scaledw, scaledh);
 		graphics->setViewportSize((int) scaledw, (int) scaledh, pixelWidth, pixelHeight);
 	}
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_notify_size(pixelWidth, pixelHeight);
+#endif
 
 	return true;
 }
@@ -673,12 +782,24 @@ void Window::close(bool allowExceptions)
 
 	if (context)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		EMSCRIPTEN_WEBGL_CONTEXT_HANDLE old_ctx =
+			static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(context));
+		emscripten_webgl_make_context_current(0);
+		emscripten_webgl_destroy_context(old_ctx);
+#else
 		SDL_GL_DeleteContext(context);
+#endif
 		context = nullptr;
 	}
 
 	if (window)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		// Synchronously detach main-thread Emscripten HTML5 DOM listeners before
+		// SDL_DestroyWindow frees SDL_WindowData*.
+		retrom_remove_event_listeners_sync();
+#endif
 		SDL_DestroyWindow(window);
 		window = nullptr;
 
@@ -692,6 +813,11 @@ void Window::close(bool allowExceptions)
 
 bool Window::setFullscreen(bool fullscreen, Window::FullscreenType fstype)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(fullscreen);
+	LOVE_UNUSED(fstype);
+	return false;
+#else
 	if (!window)
 		return false;
 
@@ -733,6 +859,7 @@ bool Window::setFullscreen(bool fullscreen, Window::FullscreenType fstype)
 	}
 
 	return false;
+#endif
 }
 
 bool Window::setFullscreen(bool fullscreen)
@@ -797,6 +924,10 @@ std::vector<Window::WindowSize> Window::getFullscreenSizes(int displayindex) con
 
 void Window::getDesktopDimensions(int displayindex, int &width, int &height) const
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(displayindex);
+	retrom_get_desktop_size(&width, &height);
+#else
 	if (displayindex >= 0 && displayindex < getDisplayCount())
 	{
 		SDL_DisplayMode mode = {};
@@ -809,6 +940,7 @@ void Window::getDesktopDimensions(int displayindex, int &width, int &height) con
 		width = 0;
 		height = 0;
 	}
+#endif
 }
 
 void Window::setPosition(int x, int y, int displayindex)
@@ -959,17 +1091,25 @@ void Window::setVSync(int vsync)
 	if (context == nullptr)
 		return;
 
+#ifdef LOVE_EMSCRIPTEN
+	g_em_vsync = vsync < 0 ? 1 : vsync;
+#else
 	SDL_GL_SetSwapInterval(vsync);
 
 	// Check if adaptive vsync was requested but not supported, and fall back
 	// to regular vsync if so.
 	if (vsync == -1 && SDL_GL_GetSwapInterval() != -1)
 		SDL_GL_SetSwapInterval(1);
+#endif
 }
 
 int Window::getVSync() const
 {
+#ifdef LOVE_EMSCRIPTEN
+	return context != nullptr ? g_em_vsync : 0;
+#else
 	return context != nullptr ? SDL_GL_GetSwapInterval() : 0;
+#endif
 }
 
 void Window::setDisplaySleepEnabled(bool enable)
@@ -1061,6 +1201,14 @@ void Window::swapBuffers()
 			}
 		}
 	}
+#endif
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_on_frame_presented(pixelWidth, pixelHeight);
+	emscripten_webgl_commit_frame();
+	retrom_pace_vsync(getVSync());
+	retrom_check_pause_or_shutdown();
+	return;
 #endif
 
 	SDL_GL_SwapWindow(window);
@@ -1242,14 +1390,25 @@ SDL_MessageBoxFlags Window::convertMessageBoxType(MessageBoxType type) const
 
 bool Window::showMessageBox(const std::string &title, const std::string &message, MessageBoxType type, bool attachtowindow)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(type);
+	LOVE_UNUSED(attachtowindow);
+	fprintf(stderr, "[love] %s: %s\n", title.c_str(), message.c_str());
+	return false;
+#else
 	SDL_MessageBoxFlags flags = convertMessageBoxType(type);
 	SDL_Window *sdlwindow = attachtowindow ? window : nullptr;
 
 	return SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), sdlwindow) >= 0;
+#endif
 }
 
 int Window::showMessageBox(const MessageBoxData &data)
 {
+#ifdef LOVE_EMSCRIPTEN
+	fprintf(stderr, "[love] %s: %s\n", data.title.c_str(), data.message.c_str());
+	return data.escapeButtonIndex >= 0 ? data.escapeButtonIndex : 0;
+#else
 	SDL_MessageBoxData sdldata = {};
 
 	sdldata.flags = convertMessageBoxType(data.type);
@@ -1283,6 +1442,7 @@ int Window::showMessageBox(const MessageBoxData &data)
 	SDL_ShowMessageBox(&sdldata, &pressedbutton);
 
 	return pressedbutton;
+#endif
 }
 
 void Window::requestAttention(bool continuous)

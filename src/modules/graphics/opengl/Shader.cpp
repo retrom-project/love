@@ -244,6 +244,55 @@ void Shader::mapActiveUniforms()
 					break;
 				}
 			}
+
+#ifdef LOVE_EMSCRIPTEN
+			// Apply any desktop GLSL uniform default initializers stripped during ESSL 3.00 lowering.
+			for (const auto &stage : stages)
+			{
+				if (stage.get() == nullptr)
+					continue;
+				bool applied = false;
+				for (const auto &udef : stage->getUniformDefaults())
+				{
+					if (udef.name != u.name)
+						continue;
+					size_t expectedElems = (u.baseType == UNIFORM_MATRIX)
+						? static_cast<size_t>(u.matrix.rows * u.matrix.columns * u.count)
+						: static_cast<size_t>(u.components * u.count);
+					if (u.baseType == UNIFORM_FLOAT || u.baseType == UNIFORM_MATRIX)
+					{
+						if (udef.baseType == RetromUniformDefault::TYPE_FLOAT && udef.floats.size() >= expectedElems)
+						{
+							memcpy(u.floats, udef.floats.data(), expectedElems * sizeof(float));
+							updateUniform(&u, u.count, true);
+							applied = true;
+						}
+					}
+					else if (u.baseType == UNIFORM_INT || u.baseType == UNIFORM_BOOL)
+					{
+						if ((udef.baseType == RetromUniformDefault::TYPE_INT || udef.baseType == RetromUniformDefault::TYPE_BOOL) &&
+						    udef.ints.size() >= expectedElems)
+						{
+							memcpy(u.ints, udef.ints.data(), expectedElems * sizeof(int));
+							updateUniform(&u, u.count, true);
+							applied = true;
+						}
+					}
+					else if (u.baseType == UNIFORM_UINT)
+					{
+						if (udef.baseType == RetromUniformDefault::TYPE_UINT && udef.uints.size() >= expectedElems)
+						{
+							memcpy(u.uints, udef.uints.data(), expectedElems * sizeof(unsigned int));
+							updateUniform(&u, u.count, true);
+							applied = true;
+						}
+					}
+					break;
+				}
+				if (applied)
+					break;
+			}
+#endif
 		}
 
 		uniforms[u.name] = u;

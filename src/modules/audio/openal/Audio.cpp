@@ -30,6 +30,11 @@
 #include "common/ios.h"
 #endif
 
+#ifdef LOVE_EMSCRIPTEN
+#include <atomic>
+#include "retrom_host.h"
+#endif
+
 namespace love
 {
 namespace audio
@@ -191,6 +196,11 @@ Audio::Audio()
 
 	poolThread = new PoolThread(pool);
 	poolThread->start();
+
+#ifdef LOVE_EMSCRIPTEN
+	userVolume = 1.0f;
+	alListenerf(AL_GAIN, userVolume * retrom_get_master_volume());
+#endif
 	
 #ifdef LOVE_IOS
 	love::ios::initAudioSessionInterruptionHandler();
@@ -354,15 +364,36 @@ void Audio::resumeContext()
 
 void Audio::setVolume(float volume)
 {
+#ifdef LOVE_EMSCRIPTEN
+	userVolume = volume;
+	alListenerf(AL_GAIN, userVolume * retrom_get_master_volume());
+#else
 	alListenerf(AL_GAIN, volume);
+#endif
 }
 
 float Audio::getVolume() const
 {
+#ifdef LOVE_EMSCRIPTEN
+	return userVolume;
+#else
 	ALfloat volume;
 	alGetListenerf(AL_GAIN, &volume);
 	return volume;
+#endif
 }
+
+#ifdef LOVE_EMSCRIPTEN
+extern "C" void retrom_audio_apply_master_volume(void)
+{
+	auto audio = Module::getInstance<love::audio::Audio>(Module::M_AUDIO);
+	if (audio != nullptr && strcmp(audio->getName(), "love.audio.openal") == 0)
+	{
+		float userVol = audio->getVolume();
+		alListenerf(AL_GAIN, userVol * retrom_get_master_volume());
+	}
+}
+#endif
 
 void Audio::getPosition(float *v) const
 {
@@ -479,7 +510,8 @@ const std::vector<love::audio::RecordingDevice*> &Audio::getRecordingDevices()
 		return capture;
 	}
 
-	std::string defaultname(alcGetString(NULL, ALC_CAPTURE_DEFAULT_DEVICE_SPECIFIER));
+	const ALCchar *defaultnameptr = alcGetString(NULL, ALC_CAPTURE_DEFAULT_DEVICE_SPECIFIER);
+	std::string defaultname(defaultnameptr ? defaultnameptr : "");
 
 	//no device name obtained from AL, fallback to reading from device
 	if (defaultname.length() == 0)

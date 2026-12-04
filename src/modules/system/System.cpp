@@ -74,6 +74,8 @@ std::string System::getOS() const
 	return "Windows";
 #elif defined(LOVE_ANDROID)
 	return "Android";
+#elif defined(LOVE_EMSCRIPTEN)
+	return "Web";
 #elif defined(LOVE_LINUX)
 	return "Linux";
 #else
@@ -139,6 +141,11 @@ bool System::openURL(const std::string &url) const
 		// We can't tell what actually happens without waiting for
 		// the process to finish, which could take forever (literally).
 		return true;
+
+#elif defined(LOVE_EMSCRIPTEN)
+
+	LOVE_UNUSED(url);
+	return false;
 
 #elif defined(LOVE_WINDOWS)
 

@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include "common/config.h"
 #include "common/Object.h"
 #include "common/StringMap.h"
 #include "Volatile.h"
@@ -27,6 +28,11 @@
 
 #include <stddef.h>
 #include <string>
+#include <vector>
+
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_glsl_lower.h"
+#endif
 
 namespace glslang
 {
@@ -58,6 +64,9 @@ public:
 	const std::string &getSource() const { return source; }
 	const std::string &getWarnings() const { return warnings; }
 	glslang::TShader *getGLSLangShader() const { return glslangShader; }
+#ifdef LOVE_EMSCRIPTEN
+	const std::vector<RetromUniformDefault> &getUniformDefaults() const { return uniformDefaults; }
+#endif
 
 	static bool getConstant(const char *in, StageType &out);
 	static bool getConstant(StageType in, const char *&out);
@@ -72,6 +81,9 @@ private:
 	std::string source;
 	std::string cacheKey;
 	glslang::TShader *glslangShader;
+#ifdef LOVE_EMSCRIPTEN
+	std::vector<RetromUniformDefault> uniformDefaults;
+#endif
 
 	static StringMap<StageType, STAGE_MAX_ENUM>::Entry stageNameEntries[];
 	static StringMap<StageType, STAGE_MAX_ENUM> stageNames;

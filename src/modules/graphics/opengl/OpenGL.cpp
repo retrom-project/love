@@ -1166,7 +1166,14 @@ bool OpenGL::rawTexStorage(TextureType target, int levels, PixelFormat pixelform
 		glTexParameteri(gltarget, GL_TEXTURE_SWIZZLE_A, fmt.swizzle[3]);
 	}
 
-	if (isTexStorageSupported())
+	bool useTexStorage = isTexStorageSupported();
+#ifdef LOVE_EMSCRIPTEN
+	// Unsized WebGL 2 formats (GL_LUMINANCE_ALPHA / GL_LUMINANCE) cannot use glTexStorage2D.
+	if (fmt.internalformat == GL_LUMINANCE_ALPHA || fmt.internalformat == GL_LUMINANCE)
+		useTexStorage = false;
+#endif
+
+	if (useTexStorage)
 	{
 		if (target == TEXTURE_2D || target == TEXTURE_CUBE)
 			glTexStorage2D(gltarget, levels, fmt.internalformat, width, height);
@@ -1451,6 +1458,13 @@ OpenGL::TextureFormat OpenGL::convertPixelFormat(PixelFormat pixelformat, bool r
 		break;
 
 	case PIXELFORMAT_LA8:
+#ifdef LOVE_EMSCRIPTEN
+		// WebGL 2 removes GL_TEXTURE_SWIZZLE_* but supports unsized
+		// GL_LUMINANCE_ALPHA via glTexImage2D / glTexSubImage2D.
+		f.internalformat = GL_LUMINANCE_ALPHA;
+		f.externalformat = GL_LUMINANCE_ALPHA;
+		f.type = GL_UNSIGNED_BYTE;
+#else
 		if (gl.isCoreProfile() || GLAD_ES_VERSION_3_0)
 		{
 			f.internalformat = GL_RG8;
@@ -1466,6 +1480,7 @@ OpenGL::TextureFormat OpenGL::convertPixelFormat(PixelFormat pixelformat, bool r
 			f.externalformat = GL_LUMINANCE_ALPHA;
 			f.type = GL_UNSIGNED_BYTE;
 		}
+#endif
 		break;
 
 	case PIXELFORMAT_RGBA4:

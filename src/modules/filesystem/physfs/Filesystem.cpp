@@ -342,6 +342,19 @@ bool Filesystem::setupWriteDirectory()
 	// is the root of the drive and it tries to create a folder (even if the
 	// folder's path is in a writable location.) If the user's home folder is
 	// in the save path, we'll try starting from there instead.
+#ifdef LOVE_EMSCRIPTEN
+	const std::string appdata_dir = getAppdataDirectory();
+	if (!appdata_dir.empty() && save_path_full.find(appdata_dir) == 0)
+	{
+		temp_writedir = appdata_dir;
+		temp_createdir = save_path_full.substr(appdata_dir.length());
+
+		size_t startpos = temp_createdir.find_first_not_of('/');
+		if (startpos != std::string::npos)
+			temp_createdir = temp_createdir.substr(startpos);
+	}
+	else
+#endif
 	if (save_path_full.find(getUserDirectory()) == 0)
 	{
 		temp_writedir = getUserDirectory();
@@ -559,6 +572,8 @@ std::string Filesystem::getAppdataDirectory()
 		appdata = normalize(udir);
 #elif defined(LOVE_IOS)
 		appdata = normalize(love::ios::getAppdataDirectory());
+#elif defined(LOVE_EMSCRIPTEN)
+		appdata = "/save";
 #elif defined(LOVE_LINUX)
 		char *xdgdatahome = getenv("XDG_DATA_HOME");
 		if (!xdgdatahome)
