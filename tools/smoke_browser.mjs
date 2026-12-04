@@ -87,6 +87,8 @@ assert(jit and jit.status() == false)
 jit.off()
 local x = ch_in:demand()
 local arr = ffi.new("uint8_t[4]", 10, 20, 30, 40)
+assert(string.format("%s=%s", "thr", true) == "thr=true")
+assert(math.abs(math.log(100, 10) - 2) < 1e-12)
 local res = bit.bxor(x, arr[2])
 ch_out:push(res)
 `,
@@ -106,6 +108,18 @@ function love.load()
   --[[ nested [[ bracket ]]
   local nested_lstr = [[a[[b]]
   assert(nested_lstr == "a[[b", "long-string nested [[ failed")
+
+  -- Check LuaJIT 2.1 stdlib parity: string.format(%s/%q), math.log(x, base), xpcall args, table.unpack
+  assert(string.format("%s=%s", "flag", true) == "flag=true", "string.format bool failed")
+  local fmt_obj = setmetatable({}, { __tostring = function() return "OBJ" end })
+  assert(string.format("%-6s|%s|%s", false, nil, fmt_obj) == "false |nil|OBJ", "string.format flags/nil/__tostring failed")
+  assert(string.format("%q,%q,%q", nil, true, 42) == "nil,true,42", "string.format %q failed")
+  assert(math.abs(math.log(1000, 10) - 3) < 1e-12, "math.log base 10 failed")
+  assert(math.abs(math.log(8, 2) - 3) < 1e-12, "math.log base 2 failed")
+  local xok, xsum = xpcall(function(a, b) return a + b end, function(e) return e end, 19, 23)
+  assert(xok and xsum == 42, "xpcall extra args failed")
+  local u1, u2 = table.unpack({11, 22})
+  assert(u1 == 11 and u2 == 22, "table.unpack failed")
 
   -- Check jit compat stub
   assert(type(jit) == "table" and jit.status() == false, "jit stub missing")

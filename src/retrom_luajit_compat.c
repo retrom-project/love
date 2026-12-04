@@ -285,6 +285,17 @@ void retrom_register_luajit_compat(lua_State *L) {
 			lua_setfield(L, -3, "clear");
 		}
 		lua_pop(L, 1);
+
+		lua_getfield(L, -1, "unpack");
+		if (lua_isnil(L, -1)) {
+			lua_getglobal(L, "unpack");
+			if (!lua_isnil(L, -1)) {
+				lua_setfield(L, -3, "unpack");
+			} else {
+				lua_pop(L, 1);
+			}
+		}
+		lua_pop(L, 1);
 	}
 	lua_pop(L, 1);
 
