@@ -30,6 +30,11 @@
 #include <list>
 #include <map>
 
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_host.h"
+namespace love { namespace event { class Message; } }
+#endif
+
 namespace love
 {
 namespace joystick
@@ -61,6 +66,10 @@ public:
 	std::string getGamepadMappingString(const std::string &guid) const override;
 	std::string saveGamepadMappings() override;
 
+#ifdef LOVE_EMSCRIPTEN
+	void syncRetromGamepads(std::vector<love::event::Message *> *outMessages);
+#endif
+
 private:
 
 	std::string stringFromGamepadInput(Joystick::GamepadInput gpinput) const;
@@ -80,6 +89,11 @@ private:
 	// Persistent map indicating GUIDs for Gamepads which have been connected or
 	// modified at some point.
 	std::map<std::string, bool> recentGamepadGUIDs;
+
+#ifdef LOVE_EMSCRIPTEN
+	love::joystick::Joystick *retromSlots[RETROM_MAX_GAMEPADS] = {};
+	RetromGamepadSnapshot retromPrev[RETROM_MAX_GAMEPADS] = {};
+#endif
 
 }; // JoystickModule
 

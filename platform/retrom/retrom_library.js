@@ -45,15 +45,31 @@ addToLibrary({
   retrom_openal_close_all__deps: ['$AL'],
   retrom_openal_close_all: () => {
     if (typeof AL === 'undefined' || !AL.contexts) return 0;
-    let closed = 0;
-    for (const id of Object.keys(AL.contexts)) {
+    // Detach active context and neutralize WebAudio node mutators first so any
+    // late queued main-thread OpenAL callbacks never touch a closed AudioContext.
+    AL.currentCtx = null;
+    AL.initSourcePanner = () => {};
+    AL.setSourceState = () => {};
+    AL.updateSourceGlobal = () => {};
+    AL.updateSourceSpace = () => {};
+    AL.scheduleContextAudio = () => {};
+    const ids = Object.keys(AL.contexts);
+    const audioContexts = [];
+    for (const id of ids) {
       const ctx = AL.contexts[id];
+      delete AL.contexts[id];
       if (!ctx) continue;
       if (ctx.interval) {
         try { clearInterval(ctx.interval); } catch {}
         ctx.interval = null;
       }
-      const ac = ctx.audioCtx;
+      ctx.sources = {};
+      if (ctx.audioCtx) {
+        audioContexts.push(ctx.audioCtx);
+      }
+    }
+    let closed = 0;
+    for (const ac of audioContexts) {
       if (ac && ac.state !== 'closed' && typeof ac.close === 'function') {
         try {
           ac.close().catch(() => {});

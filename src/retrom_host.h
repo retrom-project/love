@@ -27,6 +27,7 @@ void retrom_set_desktop_size(int width, int height);
 void retrom_set_master_volume(float volume);
 float retrom_get_master_volume(void);
 void retrom_remove_event_listeners(void);
+void retrom_remove_event_listeners_sync(void);
 
 /* Exported JS-callable W3C Standard Gamepad state push (1:1 to SDL2 GameController).
  * buttons_mask bits (0..14) match SDL_GameControllerButton 0..14:
@@ -66,7 +67,19 @@ void retrom_notify_exit(int code);
 void retrom_notify_error(const char *message_utf8);
 void retrom_on_frame_presented(int width, int height);
 void retrom_pace_vsync(int vsync);
-void retrom_sync_virtual_gamepads(void);
+typedef struct RetromGamepadSnapshot {
+	bool connected;
+	uint32_t buttons_mask;
+	float lx;
+	float ly;
+	float rx;
+	float ry;
+	float lt;
+	float rt;
+} RetromGamepadSnapshot;
+
+bool retrom_poll_gamepad_snapshots(RetromGamepadSnapshot out[RETROM_MAX_GAMEPADS]);
+void retrom_get_gamepad_snapshots(RetromGamepadSnapshot out[RETROM_MAX_GAMEPADS]);
 void retrom_cleanup_virtual_gamepads(void);
 
 /* Hook implemented by openal::Audio to immediately re-apply AL_GAIN when host volume changes. */

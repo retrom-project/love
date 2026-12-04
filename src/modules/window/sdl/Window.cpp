@@ -315,6 +315,10 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 
 		if (window)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			// Synchronously detach main-thread HTML5 DOM listeners before freeing SDL_WindowData*.
+			retrom_remove_event_listeners_sync();
+#endif
 			SDL_DestroyWindow(window);
 			SDL_FlushEvent(SDL_WINDOWEVENT);
 			window = nullptr;
@@ -386,6 +390,9 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 
 		if (!context)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			retrom_remove_event_listeners_sync();
+#endif
 			SDL_DestroyWindow(window);
 			window = nullptr;
 			return false;
@@ -577,6 +584,34 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 			x = y = SDL_WINDOWPOS_UNDEFINED_DISPLAY(f.display);
 	}
 
+#ifdef LOVE_EMSCRIPTEN
+	// Emscripten owns a single browser #canvas backed by main-thread HTML5 DOM
+	// listeners referencing SDL_WindowData*. Re-applying setMode() in place avoids
+	// destroying/recreating SDL_Window (which would trigger main-thread UAF and
+	// break mouse input or crash when restored settings invoke love.window.setMode).
+	if (window && context)
+	{
+		SDL_SetWindowSize(window, width, height);
+		SDL_SetWindowMinimumSize(window, f.minwidth, f.minheight);
+		setMouseGrab(mouseGrabbed);
+		setVSync(f.vsync);
+		updateSettings(f, false);
+
+		if (graphics.get())
+		{
+			double scaledw, scaledh;
+			fromPixels((double) pixelWidth, (double) pixelHeight, scaledw, scaledh);
+			if (graphics->isCreated())
+				graphics->setViewportSize((int) scaledw, (int) scaledh, pixelWidth, pixelHeight);
+			else
+				graphics->setMode((int) scaledw, (int) scaledh, pixelWidth, pixelHeight, f.stencil);
+		}
+
+		retrom_notify_size(pixelWidth, pixelHeight);
+		return true;
+	}
+#endif
+
 	close();
 
 	if (!createWindowAndContext(x, y, width, height, sdlflags, f.msaa, f.stencil, f.depth))
@@ -760,6 +795,11 @@ void Window::close(bool allowExceptions)
 
 	if (window)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		// Synchronously detach main-thread Emscripten HTML5 DOM listeners before
+		// SDL_DestroyWindow frees SDL_WindowData*.
+		retrom_remove_event_listeners_sync();
+#endif
 		SDL_DestroyWindow(window);
 		window = nullptr;
 

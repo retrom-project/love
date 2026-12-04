@@ -161,6 +161,19 @@ function love.load()
   -- Check TrueType/default Font glyph atlas creation (LA8 without GL_TEXTURE_SWIZZLE)
   love.graphics.setNewFont(16)
 
+  -- Re-invoke love.window.setMode() after boot (exercises in-place Emscripten resize,
+  -- preventing SDL_WindowData UAF on subsequent mouse input or restored settings).
+  assert(love.window.setMode(640, 360, {resizable = true, vsync = 1}), "setMode re-invocation failed")
+
+  -- Exercise OpenAL mono source (creates WebAudio PannerNode) so teardown 0-warning is verified.
+  local sd = love.sound.newSoundData(2205, 44100, 16, 1)
+  for i = 0, 2204 do
+    sd:setSample(i, math.sin(i * 0.05) * 0.1)
+  end
+  local src = love.audio.newSource(sd, "static")
+  src:setLooping(true)
+  src:play()
+
   -- Check restored save or write fresh save
   if love.filesystem.getInfo("StateFile.dat") then
     local content = love.filesystem.read("StateFile.dat")
@@ -168,6 +181,49 @@ function love.load()
     love.filesystem.write("RestoredOK.txt", restored_ok and "YES" or "NO")
   else
     assert(love.filesystem.write("StateFile.dat", "SAVED_STATE_V1"))
+  end
+end
+
+local mouse_ok = false
+local gp_a_pressed = false
+local gp_right_pressed = false
+local gp_axis_ok = false
+local gp_is_down_ok = false
+local gp_written = false
+
+function love.mousepressed(x, y, button)
+  if button == 1 and x >= 390 and x <= 450 and y >= 190 and y <= 250 then
+    mouse_ok = true
+    local tag = restored_ok and "OK2" or "OK1"
+    love.filesystem.write("MouseOK.txt", string.format("%s:%d,%d", tag, math.floor(x), math.floor(y)))
+  end
+end
+
+function love.gamepadpressed(joystick, button)
+  assert(joystick:isGamepad(), "virtual joystick must report isGamepad()==true")
+  if button == "a" then
+    gp_a_pressed = true
+    if joystick:isGamepadDown("a") then
+      gp_is_down_ok = true
+    end
+  elseif button == "dpright" then
+    gp_right_pressed = true
+  end
+end
+
+function love.gamepadaxis(joystick, axis, value)
+  if axis == "leftx" and value > 0.5 then
+    gp_axis_ok = true
+  end
+end
+
+function love.update()
+  if not gp_written and gp_a_pressed and gp_right_pressed and gp_axis_ok and gp_is_down_ok then
+    local sticks = love.joystick.getJoysticks()
+    if #sticks >= 1 and sticks[1]:isGamepad() then
+      gp_written = true
+      love.filesystem.write("GamepadOK.txt", restored_ok and "OK2" or "OK1")
+    end
   end
 end
 
@@ -198,7 +254,20 @@ const HTML = `<!doctype html>
 <script type="module">
 import {abi, create} from "/artifacts/love-bridge.mjs";
 
-window.__runSmoke = async (fixtureMap, restoreEntries) => {
+window.__mockPad = {
+  id: "Retrom Smoke Standard Gamepad",
+  index: 0,
+  connected: true,
+  mapping: "standard",
+  axes: [0, 0, 0, 0],
+  buttons: Array.from({length: 17}, () => ({pressed: false, touched: false, value: 0})),
+};
+Object.defineProperty(navigator, "getGamepads", {
+  configurable: true,
+  value: () => [window.__mockPad, null, null, null],
+});
+
+window.__startSmoke = async (fixtureMap, restoreEntries) => {
   const enc = new TextEncoder();
   const dataMap = new Map();
   const files = [];
@@ -233,6 +302,24 @@ window.__runSmoke = async (fixtureMap, restoreEntries) => {
   while (inst.frames() < 5 && performance.now() - t0 < 15000) {
     await new Promise((r) => setTimeout(r, 25));
   }
+
+  // Exercise virtual W3C Standard Gamepad (A + DPad Right + LeftX=0.75)
+  window.__mockPad.buttons[0] = {pressed: true, touched: true, value: 1};
+  window.__mockPad.buttons[15] = {pressed: true, touched: true, value: 1};
+  window.__mockPad.axes = [0.75, 0, 0, 0];
+  await new Promise((r) => setTimeout(r, 120));
+  window.__mockPad.buttons[0] = {pressed: false, touched: false, value: 0};
+  window.__mockPad.buttons[15] = {pressed: false, touched: false, value: 0};
+  window.__mockPad.axes = [0, 0, 0, 0];
+  await new Promise((r) => setTimeout(r, 60));
+
+  window.__smokeInst = inst;
+  window.__smokeLastSize = () => lastSize;
+};
+
+window.__finishSmoke = async () => {
+  const inst = window.__smokeInst;
+  const lastSize = window.__smokeLastSize();
   const framesBeforePause = inst.frames();
 
   // Exercise volume + pause + screenshot while paused + resume
@@ -252,7 +339,7 @@ window.__runSmoke = async (fixtureMap, restoreEntries) => {
   const off = document.createElement("canvas");
   off.width = bmp.width;
   off.height = bmp.height;
-  const ctx = off.getContext("2d");
+  const ctx = off.getContext("2d", {willReadFrequently: true});
   ctx.drawImage(bmp, 0, 0);
   const pxBg = Array.from(ctx.getImageData(10, 10, 1, 1).data);
   const pxRect = Array.from(ctx.getImageData(150, 120, 1, 1).data);
@@ -271,6 +358,8 @@ window.__runSmoke = async (fixtureMap, restoreEntries) => {
   const statusAfterAck = inst.status();
 
   await inst.close();
+  // Wait briefly after close so any late WebAudio/OpenAL warnings surface if present.
+  await new Promise((r) => setTimeout(r, 100));
 
   return {
     abi,
@@ -349,7 +438,7 @@ const browser = await chromium.launch({
 });
 
 const consoleErrors = [];
-const webglWarnings = [];
+const consoleWarnings = [];
 const pageErrors = [];
 
 async function runPass(restoreEntries) {
@@ -359,13 +448,20 @@ async function runPass(restoreEntries) {
   page.on("console", (msg) => {
     const txt = msg.text();
     if (msg.type() === "error") consoleErrors.push(txt);
-    if (/WebGL|GL_INVALID|INVALID_OPERATION|INVALID_ENUM/i.test(txt)) webglWarnings.push(txt);
+    if (msg.type() === "warning" || /WebGL|GL_INVALID|INVALID_OPERATION|INVALID_ENUM|PannerNode|context has been closed/i.test(txt)) {
+      consoleWarnings.push(txt);
+    }
   });
   await page.goto(baseUrl, {waitUntil: "domcontentloaded"});
-  const result = await page.evaluate(
-    ({fixture, restore}) => window.__runSmoke(fixture, restore),
+  await page.evaluate(
+    ({fixture, restore}) => window.__startSmoke(fixture, restore),
     {fixture: FIXTURE_FILES, restore: restoreEntries},
   );
+  // Real browser mouse move + click after love.window.setMode() re-invocation
+  await page.mouse.move(420, 220);
+  await page.mouse.click(420, 220);
+  await page.waitForTimeout(120);
+  const result = await page.evaluate(() => window.__finishSmoke());
   await context.close();
   return result;
 }
@@ -392,16 +488,20 @@ try {
   const dec = new TextDecoder();
   const savedMap1 = new Map(pass1.exported.map(([p, arr]) => [p, dec.decode(new Uint8Array(arr))]));
   assert.equal(savedMap1.get("love/RetromSmokeCase/StateFile.dat"), "SAVED_STATE_V1");
+  assert.match(savedMap1.get("love/RetromSmokeCase/MouseOK.txt") || "", /^OK1:/, "mouse click after setMode() must reach LÖVE");
+  assert.equal(savedMap1.get("love/RetromSmokeCase/GamepadOK.txt"), "OK1", "virtual W3C gamepad must reach LÖVE");
 
   // Pass 2: clean new browser context restoring Pass 1's exported save
   const pass2 = await runPass(pass1.exported);
   assert.ok(pass2.pxBg[2] > 180 && pass2.pxBg[0] < 80, `expected restored blue bg pixel, got ${pass2.pxBg}`);
   const savedMap2 = new Map(pass2.exported.map(([p, arr]) => [p, dec.decode(new Uint8Array(arr))]));
   assert.equal(savedMap2.get("love/RetromSmokeCase/RestoredOK.txt"), "YES");
+  assert.match(savedMap2.get("love/RetromSmokeCase/MouseOK.txt") || "", /^OK2:/, "mouse click after restored setMode() must reach LÖVE");
+  assert.equal(savedMap2.get("love/RetromSmokeCase/GamepadOK.txt"), "OK2", "virtual gamepad after restore must reach LÖVE");
 
   assert.deepEqual(pageErrors, [], `pageErrors: ${pageErrors.join("; ")}`);
   assert.deepEqual(consoleErrors, [], `consoleErrors: ${consoleErrors.join("; ")}`);
-  assert.deepEqual(webglWarnings, [], `webglWarnings: ${webglWarnings.join("; ")}`);
+  assert.deepEqual(consoleWarnings, [], `consoleWarnings: ${consoleWarnings.join("; ")}`);
 
   console.log(
     JSON.stringify(

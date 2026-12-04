@@ -34,6 +34,8 @@
 #include "timer/Timer.h"
 
 #ifdef LOVE_EMSCRIPTEN
+#include <emscripten/threading.h>
+#include "joystick/sdl/JoystickModule.h"
 #include "retrom_host.h"
 #endif
 
@@ -131,7 +133,19 @@ void Event::pump()
 
 #ifdef LOVE_EMSCRIPTEN
 	retrom_check_pause_or_shutdown();
-	retrom_sync_virtual_gamepads();
+	/* Drain queued main-thread HTML5 DOM mouse/keyboard/focus callbacks into SDL2. */
+	emscripten_current_thread_process_queued_calls();
+	if (auto *joymod = static_cast<love::joystick::sdl::JoystickModule *>(
+	        Module::getInstance("love.joystick.sdl")))
+	{
+		std::vector<Message *> gpMessages;
+		joymod->syncRetromGamepads(&gpMessages);
+		for (Message *m : gpMessages)
+		{
+			push(m);
+			m->release();
+		}
+	}
 #endif
 
 	SDL_Event e;
@@ -469,6 +483,13 @@ Message *Event::convert(const SDL_Event &e)
 
 Message *Event::convertJoystickEvent(const SDL_Event &e) const
 {
+#ifdef LOVE_EMSCRIPTEN
+	// Emscripten's raw HTML5 joystick driver lacks SDL GameController mappings
+	// and is replaced by RetromVirtualJoystick in Event::pump().
+	LOVE_UNUSED(e);
+	return nullptr;
+#endif
+
 	auto joymodule = Module::getInstance<joystick::JoystickModule>(Module::M_JOYSTICK);
 	if (!joymodule)
 		return nullptr;

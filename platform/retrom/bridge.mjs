@@ -261,6 +261,9 @@ export async function create(options) {
 
       if (mod) {
         try {
+          mod._retrom_openal_suspend_all?.();
+        } catch {}
+        try {
           mod._retrom_release_all_gamepads?.();
         } catch {}
         try {
@@ -278,6 +281,9 @@ export async function create(options) {
         try {
           mod.PThread?.terminateAllThreads?.();
         } catch {}
+        // Allow any already-queued main-thread worker mailbox calls to drain
+        // before closing WebAudio contexts.
+        await new Promise((r) => setTimeout(r, 0));
         try {
           mod._retrom_openal_close_all?.();
         } catch {}
@@ -369,6 +375,9 @@ export async function create(options) {
         mod = moduleConfig;
         mod._retrom_set_desktop_size?.(desktopW, desktopH);
         mod._retrom_set_master_volume?.(masterVolume);
+        // Seed initial W3C Standard Gamepad snapshot before main() so
+        // love.joystick.getJoysticks() sees pre-connected controllers on frame 0.
+        gamepad.poll(win.navigator);
 
         ipcPtr = mod._retrom_content_init_shared();
         dataPtr = mod._retrom_content_data_ptr();

@@ -60,45 +60,27 @@ struct GamepadDesired {
 	bool dirty = false;
 };
 
-struct GamepadRuntime {
-	bool attached = false;
-	SDL_JoystickID instance_id = -1;
-	SDL_Joystick *joystick = nullptr;
-};
-
 static std::mutex g_gamepad_mutex;
 static GamepadDesired g_gamepad_desired[RETROM_MAX_GAMEPADS];
-static GamepadRuntime g_gamepad_runtime[RETROM_MAX_GAMEPADS];
 
-static inline Sint16 clamp_axis_signed(float v) {
+static inline float clamp_unit_signed(float v) {
 	if (!std::isfinite(v))
-		return 0;
+		return 0.0f;
 	if (v < -1.0f)
-		v = -1.0f;
-	else if (v > 1.0f)
-		v = 1.0f;
-	long scaled = std::lround(v * 32767.0f);
-	if (scaled < -32768)
-		scaled = -32768;
-	if (scaled > 32767)
-		scaled = 32767;
-	return static_cast<Sint16>(scaled);
+		return -1.0f;
+	if (v > 1.0f)
+		return 1.0f;
+	return v;
 }
 
-/* SDL2 virtual GameController maps joystick trigger axes [-32768..32767] -> [0..32767]. */
-static inline Sint16 clamp_trigger_axis(float v) {
+static inline float clamp_unit_unsigned(float v) {
 	if (!std::isfinite(v))
-		return SDL_JOYSTICK_AXIS_MIN;
+		return 0.0f;
 	if (v < 0.0f)
-		v = 0.0f;
-	else if (v > 1.0f)
-		v = 1.0f;
-	long scaled = std::lround(v * 65535.0f - 32768.0f);
-	if (scaled < SDL_JOYSTICK_AXIS_MIN)
-		scaled = SDL_JOYSTICK_AXIS_MIN;
-	if (scaled > SDL_JOYSTICK_AXIS_MAX)
-		scaled = SDL_JOYSTICK_AXIS_MAX;
-	return static_cast<Sint16>(scaled);
+		return 0.0f;
+	if (v > 1.0f)
+		return 1.0f;
+	return v;
 }
 
 static bool capture_gl_backbuffer(int w, int h, uint8_t **out_rgba, int *out_w, int *out_h) {
@@ -209,15 +191,6 @@ static void fulfill_screenshot_from_pause_snapshot() {
 	}
 }
 
-static int find_device_index_by_instance_id(SDL_JoystickID id) {
-	int count = SDL_NumJoysticks();
-	for (int i = 0; i < count; ++i) {
-		if (SDL_JoystickGetDeviceInstanceID(i) == id)
-			return i;
-	}
-	return -1;
-}
-
 } // namespace
 
 extern "C" {
@@ -298,6 +271,16 @@ void retrom_remove_event_listeners(void) {
 	emscripten_html5_remove_all_event_listeners();
 }
 
+void retrom_remove_event_listeners_sync(void) {
+	MAIN_THREAD_EM_ASM({
+		if (typeof _retrom_remove_event_listeners === "function") {
+			_retrom_remove_event_listeners();
+		}
+	});
+	/* Drain any already-queued DOM event callbacks while SDL_WindowData* is still alive. */
+	emscripten_current_thread_process_queued_calls();
+}
+
 EMSCRIPTEN_KEEPALIVE
 void retrom_set_gamepad_state(
 	int slot,
@@ -342,105 +325,46 @@ void retrom_release_all_gamepads(void) {
 	}
 }
 
-void retrom_sync_virtual_gamepads(void) {
-	if (SDL_WasInit(SDL_INIT_JOYSTICK) == 0)
-		return;
-
-	GamepadDesired snapshot[RETROM_MAX_GAMEPADS];
+bool retrom_poll_gamepad_snapshots(RetromGamepadSnapshot out[RETROM_MAX_GAMEPADS]) {
 	bool any_dirty = false;
-	{
-		std::lock_guard<std::mutex> lock(g_gamepad_mutex);
-		for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i) {
-			snapshot[i] = g_gamepad_desired[i];
-			if (g_gamepad_desired[i].dirty) {
-				any_dirty = true;
-				g_gamepad_desired[i].dirty = false;
-			}
+	std::lock_guard<std::mutex> lock(g_gamepad_mutex);
+	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i) {
+		GamepadDesired &d = g_gamepad_desired[i];
+		out[i].connected = d.connected;
+		out[i].buttons_mask = d.connected ? (d.buttons_mask & 0x7FFFu) : 0u;
+		out[i].lx = d.connected ? clamp_unit_signed(d.lx) : 0.0f;
+		out[i].ly = d.connected ? clamp_unit_signed(d.ly) : 0.0f;
+		out[i].rx = d.connected ? clamp_unit_signed(d.rx) : 0.0f;
+		out[i].ry = d.connected ? clamp_unit_signed(d.ry) : 0.0f;
+		out[i].lt = d.connected ? clamp_unit_unsigned(d.lt) : 0.0f;
+		out[i].rt = d.connected ? clamp_unit_unsigned(d.rt) : 0.0f;
+		if (d.dirty) {
+			any_dirty = true;
+			d.dirty = false;
 		}
 	}
+	return any_dirty;
+}
 
-	if (!any_dirty)
-		return;
-
+void retrom_get_gamepad_snapshots(RetromGamepadSnapshot out[RETROM_MAX_GAMEPADS]) {
+	std::lock_guard<std::mutex> lock(g_gamepad_mutex);
 	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i) {
-		const GamepadDesired &d = snapshot[i];
-		GamepadRuntime &r = g_gamepad_runtime[i];
-
-		if (d.connected && !r.attached) {
-			SDL_VirtualJoystickDesc desc;
-			SDL_zero(desc);
-			desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-			desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-			desc.naxes = 6;
-			desc.nbuttons = 15;
-			desc.nhats = 0;
-			desc.vendor_id = 0x28DE;
-			desc.product_id = static_cast<Uint16>(0x1100 + i);
-			desc.button_mask = 0x7FFFu;
-			desc.axis_mask =
-				(1u << SDL_CONTROLLER_AXIS_LEFTX) |
-				(1u << SDL_CONTROLLER_AXIS_LEFTY) |
-				(1u << SDL_CONTROLLER_AXIS_RIGHTX) |
-				(1u << SDL_CONTROLLER_AXIS_RIGHTY) |
-				(1u << SDL_CONTROLLER_AXIS_TRIGGERLEFT) |
-				(1u << SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-			desc.name = "Retrom Standard Gamepad";
-
-			int dev_index = SDL_JoystickAttachVirtualEx(&desc);
-			if (dev_index >= 0) {
-				r.instance_id = SDL_JoystickGetDeviceInstanceID(dev_index);
-				r.joystick = SDL_JoystickOpen(dev_index);
-				r.attached = (r.joystick != nullptr);
-				if (!r.attached) {
-					int idx = find_device_index_by_instance_id(r.instance_id);
-					if (idx >= 0)
-						SDL_JoystickDetachVirtual(idx);
-					r.instance_id = -1;
-				}
-			}
-		} else if (!d.connected && r.attached) {
-			if (r.joystick) {
-				SDL_JoystickClose(r.joystick);
-				r.joystick = nullptr;
-			}
-			int dev_index = find_device_index_by_instance_id(r.instance_id);
-			if (dev_index >= 0)
-				SDL_JoystickDetachVirtual(dev_index);
-			r.instance_id = -1;
-			r.attached = false;
-		}
-
-		if (r.attached && r.joystick) {
-			for (int b = 0; b < 15; ++b) {
-				Uint8 val = (d.buttons_mask & (1u << b)) ? 1 : 0;
-				SDL_JoystickSetVirtualButton(r.joystick, b, val);
-			}
-			SDL_JoystickSetVirtualAxis(r.joystick, 0, clamp_axis_signed(d.lx));
-			SDL_JoystickSetVirtualAxis(r.joystick, 1, clamp_axis_signed(d.ly));
-			SDL_JoystickSetVirtualAxis(r.joystick, 2, clamp_axis_signed(d.rx));
-			SDL_JoystickSetVirtualAxis(r.joystick, 3, clamp_axis_signed(d.ry));
-			SDL_JoystickSetVirtualAxis(r.joystick, 4, clamp_trigger_axis(d.lt));
-			SDL_JoystickSetVirtualAxis(r.joystick, 5, clamp_trigger_axis(d.rt));
-		}
+		const GamepadDesired &d = g_gamepad_desired[i];
+		out[i].connected = d.connected;
+		out[i].buttons_mask = d.connected ? (d.buttons_mask & 0x7FFFu) : 0u;
+		out[i].lx = d.connected ? clamp_unit_signed(d.lx) : 0.0f;
+		out[i].ly = d.connected ? clamp_unit_signed(d.ly) : 0.0f;
+		out[i].rx = d.connected ? clamp_unit_signed(d.rx) : 0.0f;
+		out[i].ry = d.connected ? clamp_unit_signed(d.ry) : 0.0f;
+		out[i].lt = d.connected ? clamp_unit_unsigned(d.lt) : 0.0f;
+		out[i].rt = d.connected ? clamp_unit_unsigned(d.rt) : 0.0f;
 	}
 }
 
 void retrom_cleanup_virtual_gamepads(void) {
-	if (SDL_WasInit(SDL_INIT_JOYSTICK) == 0)
-		return;
+	std::lock_guard<std::mutex> lock(g_gamepad_mutex);
 	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i) {
-		GamepadRuntime &r = g_gamepad_runtime[i];
-		if (r.joystick) {
-			SDL_JoystickClose(r.joystick);
-			r.joystick = nullptr;
-		}
-		if (r.attached) {
-			int dev_index = find_device_index_by_instance_id(r.instance_id);
-			if (dev_index >= 0)
-				SDL_JoystickDetachVirtual(dev_index);
-			r.instance_id = -1;
-			r.attached = false;
-		}
+		g_gamepad_desired[i] = GamepadDesired{};
 	}
 }
 
