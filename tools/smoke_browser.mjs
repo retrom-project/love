@@ -461,6 +461,8 @@ const browser = await chromium.launch({
 const consoleErrors = [];
 const consoleWarnings = [];
 const pageErrors = [];
+const BENIGN_READPIXELS_PERF_RE =
+  /GL Driver Message \(OpenGL, Performance, [^)]+\): GPU stall due to ReadPixels/;
 
 async function runPass(restoreEntries) {
   const context = await browser.newContext({viewport: {width: 800, height: 600}});
@@ -469,7 +471,10 @@ async function runPass(restoreEntries) {
   page.on("console", (msg) => {
     const txt = msg.text();
     if (msg.type() === "error") consoleErrors.push(txt);
-    if (msg.type() === "warning" || /WebGL|GL_INVALID|INVALID_OPERATION|INVALID_ENUM|PannerNode|context has been closed/i.test(txt)) {
+    if (
+      !BENIGN_READPIXELS_PERF_RE.test(txt) &&
+      (msg.type() === "warning" || /WebGL|GL_INVALID|INVALID_OPERATION|INVALID_ENUM|PannerNode|context has been closed/i.test(txt))
+    ) {
       consoleWarnings.push(txt);
     }
   });
