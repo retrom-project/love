@@ -74,8 +74,11 @@ jobs:
       - name: Browser boot smoke check
         run: |
           set -euo pipefail
-          npx --yes playwright@1.61.1 install chromium
-          node tools/smoke_browser.mjs "$RUNNER_TEMP/release"
+          pw_dir="$RUNNER_TEMP/playwright"
+          mkdir -p "$pw_dir"
+          npm --prefix "$pw_dir" install --no-save playwright@1.61.1
+          "$pw_dir/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_MODULE="$pw_dir/node_modules/playwright" node tools/smoke_browser.mjs "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@v4
         with:
           name: retrom-browser
