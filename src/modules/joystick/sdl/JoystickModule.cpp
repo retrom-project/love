@@ -49,6 +49,14 @@ namespace sdl
 namespace
 {
 
+static const char *kRetromGamepadGUID = "03000000de2800000011000000010000";
+static const char *kRetromGamepadMappingBase =
+	"03000000de2800000011000000010000,Retrom Standard Gamepad,"
+	"a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,"
+	"leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,"
+	"dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,"
+	"leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+
 class RetromVirtualJoystick final : public love::joystick::Joystick
 {
 public:
@@ -180,12 +188,23 @@ public:
 
 	std::string getGamepadMappingString() const override
 	{
-		return "03000000de2800000011000000010000,Retrom Standard Gamepad,"
-		       "a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,"
-		       "leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,"
-		       "dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,"
-		       "leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,"
-		       "platform:Emscripten";
+		SDL_JoystickGUID sdlguid = SDL_JoystickGetGUIDFromString(kRetromGamepadGUID);
+		char *sdlmapping = SDL_GameControllerMappingForGUID(sdlguid);
+		std::string mapping;
+		if (sdlmapping != nullptr)
+		{
+			mapping = sdlmapping;
+			SDL_free(sdlmapping);
+		}
+		else
+		{
+			mapping = kRetromGamepadMappingBase;
+		}
+		if (!mapping.empty() && mapping.back() != ',')
+			mapping += ",";
+		if (mapping.find("platform:") == std::string::npos)
+			mapping += "platform:" + std::string(SDL_GetPlatform());
+		return mapping;
 	}
 
 	void *getHandle() const override
@@ -195,7 +214,7 @@ public:
 
 	std::string getGUID() const override
 	{
-		return "03000000de2800000011000000010000";
+		return kRetromGamepadGUID;
 	}
 
 	int getInstanceID() const override { return instanceId_; }
@@ -244,6 +263,7 @@ JoystickModule::JoystickModule()
 		throw love::Exception("Could not initialize SDL joystick subsystem (%s)", SDL_GetError());
 
 #ifdef LOVE_EMSCRIPTEN
+	SDL_GameControllerAddMapping(kRetromGamepadMappingBase);
 	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i)
 	{
 		auto *stick = new RetromVirtualJoystick(i);

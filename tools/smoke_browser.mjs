@@ -221,6 +221,13 @@ function love.update()
   if not gp_written and gp_a_pressed and gp_right_pressed and gp_axis_ok and gp_is_down_ok then
     local sticks = love.joystick.getJoysticks()
     if #sticks >= 1 and sticks[1]:isGamepad() then
+      local guid = sticks[1]:getGUID()
+      local modMap = love.joystick.getGamepadMappingString(guid)
+      local stickMap = sticks[1]:getGamepadMappingString()
+      local savedMaps = love.joystick.saveGamepadMappings()
+      assert(type(modMap) == "string" and modMap:find("a:b0", 1, true) ~= nil, "love.joystick.getGamepadMappingString(guid) missing")
+      assert(type(stickMap) == "string" and stickMap:find("dpright:b14", 1, true) ~= nil, "joystick:getGamepadMappingString() missing")
+      assert(type(savedMaps) == "string" and savedMaps:find(guid, 1, true) ~= nil, "love.joystick.saveGamepadMappings() missing virtual GUID")
       gp_written = true
       love.filesystem.write("GamepadOK.txt", restored_ok and "OK2" or "OK1")
     end
