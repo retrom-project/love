@@ -23,6 +23,11 @@
 #include "modules/love/love.h"
 #include <SDL.h>
 
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_host.h"
+#include "retrom_wasmfs.h"
+#endif
+
 #ifdef LOVE_BUILD_EXE
 
 // Lua
@@ -263,10 +268,17 @@ static DoneAction runlove(int argc, char **argv, int &retval)
 
 int main(int argc, char **argv)
 {
+#ifdef LOVE_EMSCRIPTEN
+	retrom_wasmfs_init();
+#endif
+
 	if (strcmp(LOVE_VERSION_STRING, love_version()) != 0)
 	{
 		printf("Version mismatch detected!\nLOVE binary is version %s\n"
 			   "LOVE library is version %s\n", LOVE_VERSION_STRING, love_version());
+#ifdef LOVE_EMSCRIPTEN
+		retrom_notify_exit(1);
+#endif
 		return 1;
 	}
 
@@ -277,6 +289,11 @@ int main(int argc, char **argv)
 	{
 		done = runlove(argc, argv, retval);
 
+#ifdef LOVE_EMSCRIPTEN
+		if (retrom_is_shutting_down())
+			done = DONE_QUIT;
+#endif
+
 #ifdef LOVE_IOS
 		// on iOS we should never programmatically exit the app, so we'll just
 		// "restart" when that is attempted. Games which use threads might cause
@@ -285,8 +302,12 @@ int main(int argc, char **argv)
 #endif
 	} while (done != DONE_QUIT);
 
-#ifdef LOVE_ANDROID
+#if defined(LOVE_ANDROID) || defined(LOVE_EMSCRIPTEN)
 	SDL_Quit();
+#endif
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_notify_exit(retval);
 #endif
 
 	return retval;

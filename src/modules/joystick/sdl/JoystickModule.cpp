@@ -115,6 +115,13 @@ love::joystick::Joystick *JoystickModule::addJoystick(int deviceindex)
 	if (deviceindex < 0 || deviceindex >= SDL_NumJoysticks())
 		return nullptr;
 
+#ifdef LOVE_EMSCRIPTEN
+	// Only expose Retrom's 1:1 W3C Standard Gamepad virtual GameControllers so
+	// Emscripten's unmapped raw HTML5 joystick driver never duplicates devices.
+	if (!SDL_JoystickIsVirtual(deviceindex))
+		return nullptr;
+#endif
+
 	std::string guidstr = getDeviceGUID(deviceindex);
 	joystick::Joystick *joystick = 0;
 	bool reused = false;

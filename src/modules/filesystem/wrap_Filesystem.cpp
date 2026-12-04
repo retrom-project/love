@@ -746,6 +746,11 @@ int loader(lua_State *L)
 	}
 
 	auto *inst = instance();
+	if (inst == nullptr)
+	{
+		lua_pushstring(L, "\n\tlove.filesystem module is not registered.");
+		return 1;
+	}
 	for (std::string element : inst->getRequirePath())
 	{
 		replaceAll(element, "?", modulename);
@@ -796,6 +801,11 @@ int extloader(lua_State *L)
 
 	void *handle = nullptr;
 	auto *inst = instance();
+	if (inst == nullptr)
+	{
+		lua_pushstring(L, "\n\tlove.filesystem module is not registered.");
+		return 1;
+	}
 
 #ifdef LOVE_ANDROID
 	// Specifically Android, look the library path based on getCRequirePath first
@@ -1016,10 +1026,6 @@ extern "C" int luaopen_love_filesystem(lua_State *L)
 	else
 		instance->retain();
 
-	// The love loaders should be tried after package.preload.
-	love::luax_register_searcher(L, loader, 2);
-	love::luax_register_searcher(L, extloader, 3);
-
 	WrappedModule w;
 	w.module = instance;
 	w.name = "filesystem";
@@ -1027,7 +1033,13 @@ extern "C" int luaopen_love_filesystem(lua_State *L)
 	w.functions = functions;
 	w.types = types;
 
-	return luax_register_module(L, w);
+	int ret = luax_register_module(L, w);
+
+	// The love loaders should be tried after package.preload.
+	love::luax_register_searcher(L, loader, 2);
+	love::luax_register_searcher(L, extloader, 3);
+
+	return ret;
 }
 
 } // filesystem

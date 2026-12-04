@@ -45,6 +45,11 @@
 #include <SDL.h>
 #endif // LOVE_ANDROID
 
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_host.h"
+#include "retrom_luajit_compat.h"
+#endif
+
 #ifdef LOVE_LEGENDARY_CONSOLE_IO_HACK
 #include <fcntl.h>
 #include <io.h>
@@ -478,6 +483,8 @@ int luaopen_love(lua_State *L)
 	lua_pushstring(L, "iOS");
 #elif defined(LOVE_ANDROID)
 	lua_pushstring(L, "Android");
+#elif defined(LOVE_EMSCRIPTEN)
+	lua_pushstring(L, "Web");
 #elif defined(LOVE_LINUX)
 	lua_pushstring(L, "Linux");
 #else
@@ -505,6 +512,10 @@ int luaopen_love(lua_State *L)
 		lua_pushcfunction(L, w_love_hasDeprecationOutput);
 		lua_setfield(L, -2, "hasDeprecationOutput");
 	}
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_register_luajit_compat(L);
+#endif
 
 	// Necessary for Data-creating methods to work properly in Data subclasses.
 	love::luax_require(L, "love.data");
@@ -549,6 +560,9 @@ int luaopen_love(lua_State *L)
 		if (windowModule)
 			windowModule->showMessageBox("Lua Fatal Error", message, Window::MESSAGEBOX_ERROR, windowModule->isOpen());
 
+#ifdef LOVE_EMSCRIPTEN
+		retrom_notify_error(message);
+#endif
 		fprintf(stderr, "%s\n", message);
 		return 0;
 	});

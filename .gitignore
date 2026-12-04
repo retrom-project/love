@@ -57,3 +57,8 @@ libtool
 stamp-h1
 /src/love
 /src/tags
+/build/
+/dist/
+/platform/retrom/node_modules/
+__pycache__/
+*.pyc

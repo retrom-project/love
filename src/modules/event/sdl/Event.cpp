@@ -33,6 +33,10 @@
 #include "common/config.h"
 #include "timer/Timer.h"
 
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_host.h"
+#endif
+
 #include <cmath>
 
 namespace love
@@ -124,6 +128,11 @@ Event::~Event()
 void Event::pump()
 {
 	exceptionIfInRenderPass("love.event.pump");
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_check_pause_or_shutdown();
+	retrom_sync_virtual_gamepads();
+#endif
 
 	SDL_Event e;
 

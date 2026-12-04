@@ -168,6 +168,30 @@ ShaderStage::ShaderStage(Graphics *gfx, StageType stage, const std::string &glsl
 
 	if (!glslangShader->parse(&defaultTBuiltInResource, defaultversion, defaultprofile, forcedefault, forwardcompat, EShMsgSuppressWarnings))
 	{
+#ifdef LOVE_EMSCRIPTEN
+		if (gles && supportsGLSL3)
+		{
+			RetromLoweredShader lowered;
+			std::string lowerErr;
+			if (retromLowerDesktopGlslToEssl300(glslangStage, source, &defaultTBuiltInResource, lowered, lowerErr))
+			{
+				auto *retryShader = new glslang::TShader(glslangStage);
+				const char *lsrc = lowered.essl300Source.c_str();
+				int lsrclen = (int) lowered.essl300Source.length();
+				retryShader->setStringsWithLengths(&lsrc, &lsrclen, 1);
+
+				if (retryShader->parse(&defaultTBuiltInResource, 300, EEsProfile, false, true, EShMsgSuppressWarnings))
+				{
+					delete glslangShader;
+					glslangShader = retryShader;
+					source = std::move(lowered.essl300Source);
+					uniformDefaults = std::move(lowered.uniformDefaults);
+					return;
+				}
+				delete retryShader;
+			}
+		}
+#endif
 		const char *stagename = "unknown";
 		getConstant(stage, stagename);
 
