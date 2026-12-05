@@ -1805,8 +1805,35 @@ static std::string preprocessDesktopGlslForLowering(
 	/* Pass 2: rewrite tokens (user shader section only). */
 	std::string out;
 	out.reserve(source.size() + 128);
+	bool pendingStructBody = false;
+	int structBraceDepth = 0;
 	for (size_t i = 0; i < toks.size(); ++i)
 	{
+		if (i >= userStart && toks[i].kind == GlslToken::TOK_PUNCT)
+		{
+			if (toks[i].text == "{")
+			{
+				if (pendingStructBody)
+				{
+					structBraceDepth = 1;
+					pendingStructBody = false;
+				}
+				else if (structBraceDepth > 0)
+				{
+					++structBraceDepth;
+				}
+			}
+			else if (toks[i].text == "}")
+			{
+				if (structBraceDepth > 0)
+					--structBraceDepth;
+			}
+			else if (toks[i].text == ";")
+			{
+				pendingStructBody = false;
+			}
+		}
+
 		if (i < userStart || toks[i].kind != GlslToken::TOK_IDENT)
 		{
 			out += toks[i].text;
@@ -1814,8 +1841,11 @@ static std::string preprocessDesktopGlslForLowering(
 		}
 
 		const std::string &ident = toks[i].text;
+		if (ident == "struct")
+			pendingStructBody = true;
+
 		auto uit = uniformOrigToGl.find(ident);
-		if (uit != uniformOrigToGl.end())
+		if (uit != uniformOrigToGl.end() && structBraceDepth == 0)
 		{
 			size_t prev = prevSigTok(toks, i);
 			size_t next = nextSigTok(toks, i + 1);

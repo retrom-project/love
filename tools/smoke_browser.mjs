@@ -303,6 +303,11 @@ function love.load()
       ::gend::
     end
     assert(skipped == 1, "goto end-of-block label failed")
+
+    -- Jumping over a local to a label before 'until' MUST be rejected (repeat..until cond sees locals)
+    local bad_rep, bad_rep_err = loadstring("repeat if true then goto skip end local x = 42 ::skip:: until x == 42")
+    assert(bad_rep == nil and tostring(bad_rep_err):find("jumps into the scope of local", 1, true) ~= nil,
+      "repeat..until goto over local must fail: " .. tostring(bad_rep_err))
   end
 
   -- Check precompiled LuaJIT 2.0 (\x1bLJ\x01) & 2.1 GC64 (\x1bLJ\x02) modules + runtime loadstring()

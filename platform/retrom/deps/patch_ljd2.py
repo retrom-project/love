@@ -214,7 +214,8 @@ private:""",
 \twrite_file();
 \tclose_file();
 \terase_progress_bar();""",
-        """\terase_progress_bar();""",
+        """\t/* in-memory output only */
+\terase_progress_bar();""",
         "lua.cpp skip disk write",
     )
     patch_once(

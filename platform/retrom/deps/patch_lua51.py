@@ -653,8 +653,8 @@ static void labelstat (LexState *ls, TString *label, int line) {
   /* create new entry for this label */
   l = newlabelentry(ls, ll, label, line, luaK_getlabel(fs));
   skipnoopstat(ls);  /* skip other no-op statements */
-  if (block_follow(ls->t.token)) {  /* label is last no-op statement in the block? */
-    /* assume that locals are already out of scope */
+  if (ls->t.token != TK_UNTIL && block_follow(ls->t.token)) {  /* label is last no-op statement in the block? */
+    /* assume that locals are already out of scope (excluding repeat..until, where cond reads locals) */
     ll->arr[l].nactvar = fs->bl->nactvar;
   }
   findgotos(ls, &ll->arr[l]);
