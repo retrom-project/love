@@ -166,32 +166,56 @@ ShaderStage::ShaderStage(Graphics *gfx, StageType stage, const std::string &glsl
 
 	bool forwardcompat = supportsGLSL3 && !forcedefault;
 
-	if (!glslangShader->parse(&defaultTBuiltInResource, defaultversion, defaultprofile, forcedefault, forwardcompat, EShMsgSuppressWarnings))
-	{
-#ifdef LOVE_EMSCRIPTEN
-		if (gles && supportsGLSL3)
-		{
-			RetromLoweredShader lowered;
-			std::string lowerErr;
-			if (retromLowerDesktopGlslToEssl300(glslangStage, source, &defaultTBuiltInResource, lowered, lowerErr))
-			{
-				auto *retryShader = new glslang::TShader(glslangStage);
-				const char *lsrc = lowered.essl300Source.c_str();
-				int lsrclen = (int) lowered.essl300Source.length();
-				retryShader->setStringsWithLengths(&lsrc, &lsrclen, 1);
+	TBuiltInResource resources = defaultTBuiltInResource;
+	int maxMultiCanvas = (int) gfx->getCapabilities().limits[Graphics::LIMIT_MULTI_CANVAS];
+	if (maxMultiCanvas > 0 && maxMultiCanvas < resources.maxDrawBuffers)
+		resources.maxDrawBuffers = maxMultiCanvas;
 
-				if (retryShader->parse(&defaultTBuiltInResource, 300, EEsProfile, false, true, EShMsgSuppressWarnings))
-				{
-					delete glslangShader;
-					glslangShader = retryShader;
-					source = std::move(lowered.essl300Source);
-					uniformDefaults = std::move(lowered.uniformDefaults);
-					return;
-				}
-				delete retryShader;
+	bool parsed = glslangShader->parse(&resources, defaultversion, defaultprofile, forcedefault, forwardcompat, EShMsgSuppressWarnings);
+
+#ifdef LOVE_EMSCRIPTEN
+	// On WebGL 2 (ESSL 3.00), LÖVE wraps GLSL 1 shaders with `#version 300 es` +
+	// `LOVE_GLSL1_ON_GLSL3`, so `forcedefault=true` validates them as ESSL 1.00.
+	// Also validate under strict ESSL 3.00 so ESSL 3.00 reserved keywords (e.g.
+	// `sample`), builtin-shadowing uniforms (e.g. `textureSize`), and MRT limits
+	// are lowered before WebGL2 compilation.
+	bool needsEssl300Lowering = !parsed;
+	if (parsed && gles && supportsGLSL3 && forcedefault &&
+		source.find("#version 300 es") != std::string::npos)
+	{
+		glslang::TShader strictCheck(glslangStage);
+		strictCheck.setStringsWithLengths(&csrc, &srclen, 1);
+		if (!strictCheck.parse(&resources, 300, EEsProfile, false, true, EShMsgSuppressWarnings))
+			needsEssl300Lowering = true;
+	}
+
+	if (needsEssl300Lowering && gles && supportsGLSL3)
+	{
+		RetromLoweredShader lowered;
+		std::string lowerErr;
+		if (retromLowerDesktopGlslToEssl300(glslangStage, source, &resources, lowered, lowerErr))
+		{
+			auto *retryShader = new glslang::TShader(glslangStage);
+			const char *lsrc = lowered.essl300Source.c_str();
+			int lsrclen = (int) lowered.essl300Source.length();
+			retryShader->setStringsWithLengths(&lsrc, &lsrclen, 1);
+
+			if (retryShader->parse(&resources, 300, EEsProfile, false, true, EShMsgSuppressWarnings))
+			{
+				delete glslangShader;
+				glslangShader = retryShader;
+				source = std::move(lowered.essl300Source);
+				uniformDefaults = std::move(lowered.uniformDefaults);
+				uniformRenames = std::move(lowered.uniformRenames);
+				return;
 			}
+			delete retryShader;
 		}
+	}
 #endif
+
+	if (!parsed)
+	{
 		const char *stagename = "unknown";
 		getConstant(stage, stagename);
 

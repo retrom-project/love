@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "libraries/glslang/glslang/Public/ShaderLang.h"
@@ -42,6 +43,10 @@ struct RetromLoweredShader
 {
 	std::string essl300Source;
 	std::vector<RetromUniformDefault> uniformDefaults;
+	/* Maps lowered ESSL 3.00 GL uniform name -> original Lua-visible uniform name
+	 * (e.g. "retrom_u_textureSize" -> "textureSize").
+	 */
+	std::unordered_map<std::string, std::string> uniformRenames;
 };
 
 /* Lower a desktop GLSL shader (wrapped by LÖVE for ESSL 3.00 or GLSL) into

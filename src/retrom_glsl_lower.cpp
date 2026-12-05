@@ -31,6 +31,54 @@ namespace
 
 using namespace glslang;
 
+static bool isEssl300ReservedKeyword(const std::string &name)
+{
+	static const std::unordered_set<std::string> kReserved = {
+		"active", "asm", "atomic_uint", "buffer", "cast", "class",
+		"coherent", "common", "enum", "external", "filter", "fixed",
+		"fvec2", "fvec3", "fvec4", "goto", "half", "hvec2", "hvec3",
+		"hvec4", "inline", "input", "interface", "long", "namespace",
+		"noinline", "output", "partition", "patch", "precise", "public",
+		"readonly", "resource", "restrict", "sample", "sampler2DRect",
+		"sampler2DRectShadow", "sampler3DRect", "shared", "short",
+		"sizeof", "static", "subroutine", "superp", "template", "this",
+		"typedef", "union", "unsigned", "using", "volatile", "writeonly",
+	};
+	return kReserved.count(name) != 0;
+}
+
+static bool isEssl300BuiltinFunction(const std::string &name)
+{
+	static const std::unordered_set<std::string> kBuiltins = {
+		"abs", "acos", "acosh", "all", "any", "asin", "asinh", "atan",
+		"atanh", "ceil", "clamp", "cos", "cosh", "cross", "degrees",
+		"determinant", "dFdx", "dFdy", "distance", "dot", "equal", "exp",
+		"exp2", "faceforward", "floatBitsToInt", "floatBitsToUint",
+		"floor", "fract", "fwidth", "greaterThan", "greaterThanEqual",
+		"intBitsToFloat", "inverse", "inversesqrt", "isinf", "isnan",
+		"length", "lessThan", "lessThanEqual", "log", "log2",
+		"matrixCompMult", "max", "min", "mix", "mod", "modf", "normalize",
+		"not", "notEqual", "outerProduct", "packHalf2x16",
+		"packSnorm2x16", "packUnorm2x16", "pow", "radians", "reflect",
+		"refract", "round", "roundEven", "sign", "sin", "sinh",
+		"smoothstep", "sqrt", "step", "tan", "tanh", "texelFetch",
+		"texelFetchOffset", "texture", "textureGrad", "textureGradOffset",
+		"textureLod", "textureLodOffset", "textureOffset", "textureProj",
+		"textureProjGrad", "textureProjGradOffset", "textureProjLod",
+		"textureProjLodOffset", "textureProjOffset", "textureSize",
+		"transpose", "trunc", "uintBitsToFloat", "unpackHalf2x16",
+		"unpackSnorm2x16", "unpackUnorm2x16",
+	};
+	return kBuiltins.count(name) != 0;
+}
+
+static std::string sanitizeEsslName(const std::string &raw)
+{
+	if (isEssl300ReservedKeyword(raw))
+		return "retrom_kw_" + raw;
+	return raw;
+}
+
 static std::string stripFunctionSignature(const TString &mangled)
 {
 	std::string s(mangled.c_str());
@@ -144,7 +192,7 @@ static std::string emitSamplerTypeName(const TSampler &sampler)
 static std::string emitTypeName(const TType &t)
 {
 	if (t.isStruct())
-		return t.getTypeName().c_str();
+		return sanitizeEsslName(t.getTypeName().c_str());
 
 	if (t.getBasicType() == EbtSampler)
 		return emitSamplerTypeName(t.getSampler());
@@ -311,7 +359,27 @@ static std::string emitConstValue(const TType &t, const TConstUnionArray &arr, i
 		if (i > 0) s += ", ";
 		if (offset >= arr.size())
 		{
-			s += "0.0";
+			switch (t.getBasicType())
+			{
+			case EbtInt:
+			case EbtInt8:
+			case EbtInt16:
+			case EbtInt64:
+				s += "0";
+				break;
+			case EbtUint:
+			case EbtUint8:
+			case EbtUint16:
+			case EbtUint64:
+				s += "0u";
+				break;
+			case EbtBool:
+				s += "false";
+				break;
+			default:
+				s += "0.0";
+				break;
+			}
 			continue;
 		}
 		const TConstUnion &cu = arr[offset++];
@@ -412,10 +480,10 @@ public:
 
 	void registerType(const TType &t)
 	{
-		if (!t.isStruct())
+		if (!t.isStruct() || t.getBasicType() == EbtBlock)
 			return;
 		std::string name(t.getTypeName().c_str());
-		if (name.empty() || seen.count(name))
+		if (name.empty() || isBuiltinName(name) || seen.count(name))
 			return;
 		const TTypeList *members = t.getStruct();
 		if (members)
@@ -457,7 +525,7 @@ public:
 	{
 		int id = node->getId();
 		std::string name(node->getName().c_str());
-		if (isBuiltinName(name))
+		if (isBuiltinName(name) || node->getType().getBasicType() == EbtBlock)
 			return;
 		if (globalIds.count(id) || paramIds.count(id) || seenLocalIds.count(id))
 			return;
@@ -475,6 +543,8 @@ class RetromGlslEmitter
 {
 public:
 	EShLanguage stage;
+	const TBuiltInResource *resources = nullptr;
+	const std::unordered_map<std::string, std::string> *uniformGlToOrig = nullptr;
 	std::ostringstream out;
 	std::vector<RetromUniformDefault> uniformDefaults;
 	std::unordered_set<int> globalIds;
@@ -482,7 +552,11 @@ public:
 	bool failed = false;
 	std::string failReason;
 
-	explicit RetromGlslEmitter(EShLanguage s) : stage(s) {}
+	explicit RetromGlslEmitter(
+		EShLanguage s,
+		const TBuiltInResource *res,
+		const std::unordered_map<std::string, std::string> *renames)
+		: stage(s), resources(res), uniformGlToOrig(renames) {}
 
 	std::string nameForSymbol(const TIntermSymbol *sym)
 	{
@@ -495,8 +569,9 @@ public:
 			return it->second;
 		if (globalIds.count(id) || isLinkableOrGlobalStorage(sym->getQualifier().storage))
 		{
-			symbolNames[id] = raw;
-			return raw;
+			std::string safe = sanitizeEsslName(raw);
+			symbolNames[id] = safe;
+			return safe;
 		}
 		std::string clean = sanitizeIdentifier(raw) + "_" + std::to_string(id);
 		symbolNames[id] = clean;
@@ -515,14 +590,14 @@ public:
 		root->traverse(&sc);
 		for (const TType *st : sc.orderedStructs)
 		{
-			out << "struct " << st->getTypeName().c_str() << " {\n";
+			out << "struct " << sanitizeEsslName(st->getTypeName().c_str()) << " {\n";
 			const TTypeList *members = st->getStruct();
 			if (members)
 			{
 				for (size_t i = 0; i < members->size(); ++i)
 				{
 					const TType *mt = (*members)[i].type;
-					out << "  " << emitTypeName(*mt) << " " << mt->getFieldName().c_str()
+					out << "  " << emitTypeName(*mt) << " " << sanitizeEsslName(mt->getFieldName().c_str())
 					    << emitArrayDims(*mt) << ";\n";
 				}
 			}
@@ -539,10 +614,11 @@ public:
 			if (!sym)
 				continue;
 
-			std::string name(sym->getName().c_str());
-			if (name.empty() || isBuiltinName(name))
+			std::string rawName(sym->getName().c_str());
+			if (rawName.empty() || isBuiltinName(rawName) || sym->getType().getBasicType() == EbtBlock)
 				continue;
 
+			std::string name = sanitizeEsslName(rawName);
 			globalIds.insert(sym->getId());
 			symbolNames[sym->getId()] = name;
 
@@ -557,7 +633,15 @@ public:
 			{
 				RetromUniformDefault udef;
 				if (extractUniformDefault(sym, udef))
+				{
+					if (uniformGlToOrig)
+					{
+						auto rit = uniformGlToOrig->find(udef.name);
+						if (rit != uniformGlToOrig->end())
+							udef.name = rit->second;
+					}
 					uniformDefaults.push_back(std::move(udef));
+				}
 
 				std::string prec = emitPrecisionQualifier(q.precision);
 				if (prec.empty() && t.getBasicType() != EbtSampler && t.getBasicType() != EbtBool && !t.isStruct())
@@ -583,18 +667,37 @@ public:
 					out << "flat ";
 				if (q.centroid)
 					out << "centroid ";
+				std::string dims = emitArrayDims(t);
+				if (stage == EShLangFragment && t.isArray())
+				{
+					if (name == "love_Canvases" && q.hasLocation() && q.layoutLocation == 0)
+					{
+						dims = "[gl_MaxDrawBuffers]";
+					}
+					else if (resources && q.hasLocation() && t.getArraySizes() &&
+					         t.getArraySizes()->getNumDims() == 1)
+					{
+						int maxAllowed = std::max(1, resources->maxDrawBuffers - (int) q.layoutLocation);
+						int dim = t.getOuterArraySize();
+						if (dim > maxAllowed)
+							dims = "[" + std::to_string(maxAllowed) + "]";
+					}
+				}
 				out << "out " << emitPrecisionQualifier(q.precision) << emitTypeName(t) << " " << name
-				    << emitArrayDims(t) << ";\n";
+				    << dims << ";\n";
 			}
 			else if (q.storage == EvqConst)
 			{
-				out << "const " << emitTypeName(t) << " " << name << emitArrayDims(t);
 				if (!sym->getConstArray().empty())
 				{
 					int off = 0;
-					out << " = " << emitConstValue(t, sym->getConstArray(), off);
+					out << "const " << emitTypeName(t) << " " << name << emitArrayDims(t)
+					    << " = " << emitConstValue(t, sym->getConstArray(), off) << ";\n";
 				}
-				out << ";\n";
+				else
+				{
+					out << emitTypeName(t) << " " << name << emitArrayDims(t) << ";\n";
+				}
 			}
 			else if (q.storage == EvqGlobal)
 			{
@@ -614,6 +717,8 @@ public:
 	{
 		std::ostringstream sig;
 		std::string fname = stripFunctionSignature(fn->getName());
+		if (fname != "main")
+			fname = sanitizeEsslName(fname);
 		sig << emitTypeName(fn->getType()) << emitArrayDims(fn->getType()) << " " << fname << "(";
 
 		const TIntermSequence &seq = fn->getSequence();
@@ -1102,12 +1207,19 @@ public:
 			}
 			if (op == EOpIndexDirectStruct)
 			{
-				emitPostfixBase(b->getLeft());
-				out << ".";
 				const TTypeList *members = b->getLeft()->getType().getStruct();
 				int idx = b->getRight()->getAsConstantUnion()->getConstArray()[0].getIConst();
 				if (members && idx >= 0 && idx < (int)members->size())
-					out << (*members)[idx].type->getFieldName().c_str();
+				{
+					std::string fieldName((*members)[idx].type->getFieldName().c_str());
+					if (isBuiltinName(fieldName))
+					{
+						out << fieldName;
+						return;
+					}
+					emitPostfixBase(b->getLeft());
+					out << "." << sanitizeEsslName(fieldName);
+				}
 				return;
 			}
 			if (op == EOpMod && b->getType().isFloatingDomain())
@@ -1222,7 +1334,10 @@ public:
 			TOperator op = agg->getOp();
 			if (op == EOpFunctionCall)
 			{
-				out << stripFunctionSignature(agg->getName()) << "(";
+				std::string fname = stripFunctionSignature(agg->getName());
+				if (fname != "main")
+					fname = sanitizeEsslName(fname);
+				out << fname << "(";
 				const TIntermSequence &args = agg->getSequence();
 				for (size_t i = 0; i < args.size(); ++i)
 				{
@@ -1335,6 +1450,397 @@ public:
 	}
 };
 
+static bool isIdentStart(char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static bool isIdentChar(char c)
+{
+	return isIdentStart(c) || (c >= '0' && c <= '9');
+}
+
+struct GlslToken
+{
+	enum Kind
+	{
+		TOK_RAW,        /* whitespace, comments, non-#define directives, literals */
+		TOK_IDENT,
+		TOK_PUNCT,
+		TOK_DEFINE_HDR, /* `#define NAME` prefix; body tokens follow as normal tokens */
+	};
+	Kind kind;
+	std::string text;
+	GlslToken(Kind k, std::string t) : kind(k), text(std::move(t)) {}
+};
+
+static std::vector<GlslToken> tokenizeGlsl(const std::string &src)
+{
+	std::vector<GlslToken> tokens;
+	const size_t n = src.size();
+	size_t i = 0;
+	bool atLineStart = true;
+
+	while (i < n)
+	{
+		char c = src[i];
+
+		/* Horizontal whitespace */
+		if (c == ' ' || c == '\t' || c == '\r')
+		{
+			size_t start = i;
+			while (i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r'))
+				++i;
+			tokens.push_back({GlslToken::TOK_RAW, src.substr(start, i - start)});
+			continue;
+		}
+		if (c == '\n')
+		{
+			tokens.push_back({GlslToken::TOK_RAW, "\n"});
+			++i;
+			atLineStart = true;
+			continue;
+		}
+
+		/* Line comment */
+		if (c == '/' && i + 1 < n && src[i + 1] == '/')
+		{
+			size_t start = i;
+			i += 2;
+			while (i < n && src[i] != '\n')
+				++i;
+			tokens.push_back({GlslToken::TOK_RAW, src.substr(start, i - start)});
+			continue;
+		}
+
+		/* Block comment */
+		if (c == '/' && i + 1 < n && src[i + 1] == '*')
+		{
+			size_t start = i;
+			i += 2;
+			while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/'))
+			{
+				if (src[i] == '\n')
+					atLineStart = true;
+				++i;
+			}
+			if (i + 1 < n)
+				i += 2;
+			else
+				i = n;
+			tokens.push_back({GlslToken::TOK_RAW, src.substr(start, i - start)});
+			continue;
+		}
+
+		/* Preprocessor directive at start of line */
+		if (c == '#' && atLineStart)
+		{
+			size_t start = i;
+			size_t p = i + 1;
+			while (p < n && (src[p] == ' ' || src[p] == '\t'))
+				++p;
+			size_t kwStart = p;
+			while (p < n && isIdentChar(src[p]))
+				++p;
+			std::string directive = src.substr(kwStart, p - kwStart);
+
+			/* Find end of logical preprocessor line (respecting backslash continuations). */
+			size_t lineEnd = i;
+			while (lineEnd < n)
+			{
+				if (src[lineEnd] == '\\' && lineEnd + 1 < n && src[lineEnd + 1] == '\n')
+				{
+					lineEnd += 2;
+					continue;
+				}
+				if (src[lineEnd] == '\\' && lineEnd + 2 < n && src[lineEnd + 1] == '\r' && src[lineEnd + 2] == '\n')
+				{
+					lineEnd += 3;
+					continue;
+				}
+				if (src[lineEnd] == '\n')
+					break;
+				++lineEnd;
+			}
+
+			if (directive == "pragma")
+			{
+				size_t q = p;
+				while (q < lineEnd && (src[q] == ' ' || src[q] == '\t'))
+					++q;
+				if (lineEnd - q >= 8 && src.compare(q, 8, "language") == 0 &&
+				    (q + 8 == lineEnd || src[q + 8] == ' ' || src[q + 8] == '\t'))
+				{
+					/* Strip `#pragma language ...` while preserving newline count. */
+					std::string blanks;
+					for (size_t k = start; k < lineEnd; ++k)
+						if (src[k] == '\n')
+							blanks.push_back('\n');
+					tokens.push_back({GlslToken::TOK_RAW, blanks});
+					i = lineEnd;
+					atLineStart = false;
+					continue;
+				}
+			}
+
+			if (directive == "define")
+			{
+				/* Emit `#define NAME[(args)]` verbatim, then tokenize the body so
+				 * macros referencing renamed uniforms / reserved keywords stay consistent.
+				 */
+				size_t q = p;
+				while (q < lineEnd && (src[q] == ' ' || src[q] == '\t'))
+					++q;
+				while (q < lineEnd && isIdentChar(src[q]))
+					++q;
+				if (q < lineEnd && src[q] == '(')
+				{
+					int depth = 1;
+					++q;
+					while (q < lineEnd && depth > 0)
+					{
+						if (src[q] == '(') ++depth;
+						else if (src[q] == ')') --depth;
+						++q;
+					}
+				}
+				tokens.push_back({GlslToken::TOK_DEFINE_HDR, src.substr(start, q - start)});
+				i = q;
+				atLineStart = false;
+				continue;
+			}
+
+			tokens.push_back({GlslToken::TOK_RAW, src.substr(start, lineEnd - start)});
+			i = lineEnd;
+			atLineStart = false;
+			continue;
+		}
+
+		atLineStart = false;
+
+		if (isIdentStart(c))
+		{
+			size_t start = i;
+			++i;
+			while (i < n && isIdentChar(src[i]))
+				++i;
+			tokens.push_back({GlslToken::TOK_IDENT, src.substr(start, i - start)});
+			continue;
+		}
+
+		/* Number literal (preserve floats/hex/exponent so suffixes like 1e5 aren't split) */
+		if ((c >= '0' && c <= '9') || (c == '.' && i + 1 < n && src[i + 1] >= '0' && src[i + 1] <= '9'))
+		{
+			size_t start = i;
+			while (i < n && (isIdentChar(src[i]) || src[i] == '.'))
+			{
+				if ((src[i] == 'e' || src[i] == 'E') && i + 1 < n &&
+				    (src[i + 1] == '+' || src[i + 1] == '-'))
+					i += 2;
+				else
+					++i;
+			}
+			tokens.push_back({GlslToken::TOK_RAW, src.substr(start, i - start)});
+			continue;
+		}
+
+		tokens.push_back({GlslToken::TOK_PUNCT, std::string(1, c)});
+		++i;
+	}
+
+	return tokens;
+}
+
+static size_t nextSigTok(const std::vector<GlslToken> &toks, size_t idx)
+{
+	while (idx < toks.size() && toks[idx].kind == GlslToken::TOK_RAW)
+		++idx;
+	return idx;
+}
+
+static size_t prevSigTok(const std::vector<GlslToken> &toks, size_t idx)
+{
+	while (idx > 0)
+	{
+		--idx;
+		if (toks[idx].kind != GlslToken::TOK_RAW)
+			return idx;
+	}
+	return toks.size();
+}
+
+static std::string preprocessDesktopGlslForLowering(
+	const std::string &source,
+	std::unordered_map<std::string, std::string> &uniformGlToOrig)
+{
+	std::vector<GlslToken> toks = tokenizeGlsl(source);
+
+	/* LÖVE emits `#line 0` or `#line 1` immediately before user shader code.
+	 * Keep LÖVE's own preamble verbatim so macros like `#define Texel texture`
+	 * are never rewritten even if user code shadows a builtin name.
+	 */
+	size_t userStart = 0;
+	for (size_t i = 0; i < toks.size(); ++i)
+	{
+		if (toks[i].kind == GlslToken::TOK_RAW &&
+		    toks[i].text.compare(0, 5, "#line") == 0)
+		{
+			userStart = i + 1;
+			break;
+		}
+	}
+
+	/* Pass 1: identify `uniform` / `extern` declarations whose name collides with an
+	 * ESSL 3.00 built-in function (e.g. `textureSize`) or ESSL 3.00 reserved keyword
+	 * (e.g. `sample`).
+	 */
+	std::unordered_map<std::string, std::string> uniformOrigToGl;
+	auto isQualifierWord = [](const std::string &w) {
+		return w == "lowp" || w == "mediump" || w == "highp" ||
+		       w == "invariant" || w == "precise" || w == "coherent" ||
+		       w == "volatile" || w == "restrict" || w == "readonly" ||
+		       w == "writeonly" || w == "const" || w == "LOVE_HIGHP_OR_MEDIUMP";
+	};
+
+	for (size_t i = userStart; i < toks.size(); ++i)
+	{
+		if (toks[i].kind != GlslToken::TOK_IDENT)
+			continue;
+		if (toks[i].text != "uniform" && toks[i].text != "extern")
+			continue;
+		size_t prev = prevSigTok(toks, i);
+		if (prev < toks.size() && toks[prev].kind == GlslToken::TOK_DEFINE_HDR)
+			continue;
+
+		size_t cur = nextSigTok(toks, i + 1);
+		while (cur < toks.size())
+		{
+			if (toks[cur].kind == GlslToken::TOK_IDENT && toks[cur].text == "layout")
+			{
+				cur = nextSigTok(toks, cur + 1);
+				if (cur < toks.size() && toks[cur].kind == GlslToken::TOK_PUNCT && toks[cur].text == "(")
+				{
+					int depth = 1;
+					++cur;
+					while (cur < toks.size() && depth > 0)
+					{
+						if (toks[cur].kind == GlslToken::TOK_PUNCT)
+						{
+							if (toks[cur].text == "(") ++depth;
+							else if (toks[cur].text == ")") --depth;
+						}
+						++cur;
+					}
+					cur = nextSigTok(toks, cur);
+					continue;
+				}
+			}
+			if (toks[cur].kind == GlslToken::TOK_IDENT && isQualifierWord(toks[cur].text))
+			{
+				cur = nextSigTok(toks, cur + 1);
+				continue;
+			}
+			break;
+		}
+
+		/* Expect type identifier (skip uniform blocks `uniform Name { ... }`). */
+		if (cur >= toks.size() || toks[cur].kind != GlslToken::TOK_IDENT)
+			continue;
+		cur = nextSigTok(toks, cur + 1);
+		if (cur < toks.size() && toks[cur].kind == GlslToken::TOK_PUNCT && toks[cur].text == "{")
+			continue;
+		/* Optional array dimensions on type (e.g. `uniform vec2[4] foo;`). */
+		while (cur < toks.size() && toks[cur].kind == GlslToken::TOK_PUNCT && toks[cur].text == "[")
+		{
+			int depth = 1;
+			++cur;
+			while (cur < toks.size() && depth > 0)
+			{
+				if (toks[cur].kind == GlslToken::TOK_PUNCT)
+				{
+					if (toks[cur].text == "[") ++depth;
+					else if (toks[cur].text == "]") --depth;
+				}
+				++cur;
+			}
+			cur = nextSigTok(toks, cur);
+		}
+
+		/* Parse one or more declarators up to `;`. */
+		while (cur < toks.size())
+		{
+			if (toks[cur].kind != GlslToken::TOK_IDENT)
+				break;
+			const std::string &uname = toks[cur].text;
+			if ((isEssl300BuiltinFunction(uname) || isEssl300ReservedKeyword(uname)) &&
+			    !isBuiltinName(uname))
+			{
+				std::string glName = "retrom_u_" + uname;
+				uniformOrigToGl[uname] = glName;
+				uniformGlToOrig[glName] = uname;
+			}
+			/* Skip array brackets and optional initializer to `,` or `;`. */
+			int depth = 0;
+			++cur;
+			while (cur < toks.size())
+			{
+				if (toks[cur].kind == GlslToken::TOK_PUNCT)
+				{
+					const std::string &p = toks[cur].text;
+					if (p == "(" || p == "[" || p == "{") ++depth;
+					else if (p == ")" || p == "]" || p == "}") { if (depth > 0) --depth; }
+					else if (depth == 0 && (p == "," || p == ";")) break;
+				}
+				++cur;
+			}
+			if (cur < toks.size() && toks[cur].kind == GlslToken::TOK_PUNCT && toks[cur].text == ",")
+			{
+				cur = nextSigTok(toks, cur + 1);
+				continue;
+			}
+			break;
+		}
+	}
+
+	/* Pass 2: rewrite tokens (user shader section only). */
+	std::string out;
+	out.reserve(source.size() + 128);
+	for (size_t i = 0; i < toks.size(); ++i)
+	{
+		if (i < userStart || toks[i].kind != GlslToken::TOK_IDENT)
+		{
+			out += toks[i].text;
+			continue;
+		}
+
+		const std::string &ident = toks[i].text;
+		auto uit = uniformOrigToGl.find(ident);
+		if (uit != uniformOrigToGl.end())
+		{
+			size_t prev = prevSigTok(toks, i);
+			size_t next = nextSigTok(toks, i + 1);
+			bool afterDot = (prev < toks.size() && toks[prev].kind == GlslToken::TOK_PUNCT && toks[prev].text == ".");
+			bool isCall = (next < toks.size() && toks[next].kind == GlslToken::TOK_PUNCT && toks[next].text == "(");
+			if (!afterDot && (!isEssl300BuiltinFunction(ident) || !isCall))
+			{
+				out += uit->second;
+				continue;
+			}
+		}
+
+		if (isEssl300ReservedKeyword(ident))
+		{
+			out += "retrom_kw_";
+			out += ident;
+			continue;
+		}
+
+		out += ident;
+	}
+
+	return out;
+}
+
 static std::string rewriteVersionForDesktop(const std::string &source, const char *replacementVersionLine)
 {
 	size_t pos = 0;
@@ -1361,7 +1867,9 @@ bool retromLowerDesktopGlslToEssl300(
 	RetromLoweredShader &out,
 	std::string &err)
 {
-	std::string desktop330 = rewriteVersionForDesktop(source, "#version 330 core");
+	std::unordered_map<std::string, std::string> uniformGlToOrig;
+	std::string preprocessed = preprocessDesktopGlslForLowering(source, uniformGlToOrig);
+	std::string desktop330 = rewriteVersionForDesktop(preprocessed, "#version 330 core");
 
 	glslang::TShader desktopShader(stage);
 	const char *csrc = desktop330.c_str();
@@ -1376,7 +1884,7 @@ bool retromLowerDesktopGlslToEssl300(
 
 	if (!parsed)
 	{
-		desktopCompat = rewriteVersionForDesktop(source, "#version 330 compatibility");
+		desktopCompat = rewriteVersionForDesktop(preprocessed, "#version 330 compatibility");
 		compatShader.reset(new glslang::TShader(stage));
 		const char *csrc2 = desktopCompat.c_str();
 		int srclen2 = static_cast<int>(desktopCompat.length());
@@ -1392,7 +1900,7 @@ bool retromLowerDesktopGlslToEssl300(
 		return false;
 	}
 
-	RetromGlslEmitter emitter(stage);
+	RetromGlslEmitter emitter(stage, resources, &uniformGlToOrig);
 	if (!emitter.emitProgram(activeShader->getIntermediate()))
 	{
 		err = emitter.failReason;
@@ -1401,6 +1909,7 @@ bool retromLowerDesktopGlslToEssl300(
 
 	out.essl300Source = emitter.out.str();
 	out.uniformDefaults = std::move(emitter.uniformDefaults);
+	out.uniformRenames = std::move(uniformGlToOrig);
 	return true;
 }
 

@@ -123,6 +123,23 @@ void Shader::mapActiveUniforms()
 				u.name.erase(u.name.length() - 3);
 		}
 
+		std::string glBaseName = u.name;
+#ifdef LOVE_EMSCRIPTEN
+		// Restore original Lua-visible uniform name if renamed during ESSL 3.00 lowering.
+		for (const auto &stage : stages)
+		{
+			if (stage.get() == nullptr)
+				continue;
+			const auto &renames = stage->getUniformRenames();
+			auto rit = renames.find(glBaseName);
+			if (rit != renames.end())
+			{
+				u.name = rit->second;
+				break;
+			}
+		}
+#endif
+
 		// If this is a built-in (LOVE-created) uniform, store the location.
 		BuiltinUniform builtin = BUILTIN_MAX_ENUM;
 		if (getConstant(u.name.c_str(), builtin))
@@ -214,7 +231,7 @@ void Shader::mapActiveUniforms()
 					std::ostringstream ss;
 					ss << i;
 
-					std::string indexname = u.name + "[" + ss.str() + "]";
+					std::string indexname = glBaseName + "[" + ss.str() + "]";
 					location = glGetUniformLocation(program, indexname.c_str());
 				}
 
