@@ -95,7 +95,12 @@ love::system::System::PowerState System::getPowerInfo(int &seconds, int &percent
 
 bool System::openURL(const std::string &url) const
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(url);
+	return false;
+#else
 	return SDL_OpenURL(url.c_str());
+#endif
 }
 
 std::vector<std::string> System::getPreferredLocales() const

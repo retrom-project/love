@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "forkRepository": "https://github.com/retrom-project/love",
+  "defaultBranch": "retrom/12.0",
+  "upstreamMirrorBranch": "upstream/12.0",
+  "upstreams": [
+    {
+      "role": "engine",
+      "repository": "https://github.com/love2d/love",
+      "refType": "COMMIT",
+      "ref": "main",
+      "commit": "cc711ddd7f7ea4fe6b0f8c3aa280cd1cf96afa14"
+    }
+  ],
+  "releaseTagPattern": "^retrom-core-12\\.0-r[1-9][0-9]*(-rc\\.[1-9][0-9]*)?$",
+  "adapterAbi": "love-host-v1",
+  "releaseAssets": [
+    "love-bridge.mjs",
+    "love.js",
+    "love.wasm",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+    "love12-source.tar.gz",
+    "rpg-runtime-release.json"
+  ]
+}

@@ -35,7 +35,7 @@
 #include <windows.h>
 #include <fileapi.h>
 #include "common/utf8.h"
-#elif defined(LOVE_LINUX)
+#elif defined(LOVE_LINUX) || defined(LOVE_EMSCRIPTEN)
 #include <unistd.h>
 #endif
 
@@ -225,6 +225,10 @@ std::string Filesystem::getExecutablePath() const
 		return "";
 
 	return std::string(buffer, len);
+
+#elif defined(LOVE_EMSCRIPTEN)
+
+	return "";
 
 #else
 #error Missing implementation for Filesystem::getExecutablePath!

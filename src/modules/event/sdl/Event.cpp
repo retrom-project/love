@@ -38,6 +38,12 @@
 #include "joystick/sdl/Joystick.h"
 #include "window/sdl/Window.h"
 
+#ifdef LOVE_EMSCRIPTEN
+#include <emscripten/threading.h>
+#include "joystick/sdl/JoystickModule.h"
+#include "retrom_host.h"
+#endif
+
 namespace love
 {
 namespace event
@@ -128,6 +134,23 @@ void Event::pump(float waitTimeout)
 {
 	exceptionIfInRenderPass("love.event.pump");
 
+#ifdef LOVE_EMSCRIPTEN
+	retrom_check_pause_or_shutdown();
+	/* Drain queued main-thread HTML5 DOM mouse/keyboard/focus callbacks into SDL3. */
+	emscripten_current_thread_process_queued_calls();
+	if (auto *joymod = static_cast<love::joystick::sdl::JoystickModule *>(
+	        Module::getInstance("love.joystick.sdl")))
+	{
+		std::vector<Message *> gpMessages;
+		joymod->syncRetromGamepads(&gpMessages);
+		for (Message *m : gpMessages)
+		{
+			push(m);
+			m->release();
+		}
+	}
+#endif
+
 	bool shouldPoll = false;
 
 	if (insideEventPump)
@@ -150,7 +173,46 @@ void Event::pump(float waitTimeout)
 		bool success = false;
 		try
 		{
+#ifdef LOVE_EMSCRIPTEN
+			if (waitTimeoutMS == 0)
+			{
+				success = SDL_PollEvent(&e);
+			}
+			else
+			{
+				int remaining = waitTimeoutMS;
+				while (!retrom_check_pause_or_shutdown())
+				{
+					emscripten_current_thread_process_queued_calls();
+					if (auto *joymod = static_cast<love::joystick::sdl::JoystickModule *>(
+					        Module::getInstance("love.joystick.sdl")))
+					{
+						std::vector<Message *> gpMessages;
+						joymod->syncRetromGamepads(&gpMessages);
+						for (Message *m : gpMessages)
+						{
+							push(m);
+							m->release();
+						}
+						if (!gpMessages.empty())
+							break;
+					}
+					if (SDL_PollEvent(&e))
+					{
+						success = true;
+						break;
+					}
+					if (remaining == 0)
+						break;
+					int slice = (remaining < 0 || remaining > 16) ? 16 : remaining;
+					SDL_Delay(slice);
+					if (remaining > 0)
+						remaining -= slice;
+				}
+			}
+#else
 			success = SDL_WaitEventTimeout(&e, waitTimeoutMS);
+#endif
 		}
 		catch (std::exception &)
 		{
@@ -617,6 +679,12 @@ Message *Event::convert(const SDL_Event &e)
 
 Message *Event::convertJoystickEvent(const SDL_Event &e) const
 {
+#ifdef LOVE_EMSCRIPTEN
+	// Emscripten's raw HTML5 joystick driver is replaced by RetromVirtualJoystick in Event::pump().
+	LOVE_UNUSED(e);
+	return nullptr;
+#endif
+
 	auto joymodule = Module::getInstance<joystick::JoystickModule>(Module::M_JOYSTICK);
 	if (!joymodule)
 		return nullptr;

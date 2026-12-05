@@ -50,6 +50,8 @@ const char *System::getOS()
 	return "Windows";
 #elif defined(LOVE_ANDROID)
 	return "Android";
+#elif defined(LOVE_EMSCRIPTEN)
+	return "Web";
 #elif defined(LOVE_LINUX)
 	return "Linux";
 #else

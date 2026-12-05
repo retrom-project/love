@@ -41,9 +41,7 @@ end
 -- Everything below this point is efficient FFI replacements for existing
 -- ImageData functionality.
 
-if type(jit) ~= "table" or not jit.status() then
-	-- LuaJIT's FFI is *much* slower than LOVE's regular methods when the JIT
-	-- compiler is disabled.
+if type(jit) ~= "table" then
 	return
 end
 

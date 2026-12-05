@@ -28,6 +28,8 @@
 #elif defined(__APPLE__)
 	#define HTTPS_BACKEND_NSURL
 	#define HTTPS_LIBRARY_LOADER_UNIX
+#elif defined(__EMSCRIPTEN__)
+	#define HTTPS_LIBRARY_LOADER_LINKTIME
 #elif defined(linux) || defined(__linux) || defined(__linux__)
 	#define HTTPS_LIBRARY_LOADER_UNIX
 

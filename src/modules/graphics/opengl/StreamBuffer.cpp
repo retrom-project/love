@@ -508,6 +508,10 @@ private:
 
 love::graphics::StreamBuffer *CreateStreamBuffer(BufferUsage mode, size_t size)
 {
+#ifdef LOVE_EMSCRIPTEN
+	// WebGL2 has no native client-side vertex/index arrays; use real VBO streaming.
+	return new StreamBufferSubDataOrphan(mode, size);
+#endif
 	if (gl.isCoreProfile())
 	{
 		if (!gl.bugs.clientWaitSyncStalls)

@@ -32,6 +32,14 @@ if type(jit) ~= "table" then return end
 local status, ffi = pcall(require, "ffi")
 if not status then return end
 
+if jit.arch == "wasm32" then
+	function Data:getFFIPointer()
+		if self == nil then error("bad argument #1 to 'getFFIPointer' (Data expected, got no value)", 2) end
+		return ffi.cast("void *", self:getPointer())
+	end
+	return
+end
+
 pcall(ffi.cdef, [[
 typedef struct Proxy Proxy;
 

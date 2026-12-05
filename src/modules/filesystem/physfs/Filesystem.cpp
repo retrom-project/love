@@ -21,6 +21,9 @@
 #include <iostream>
 #include <sstream>
 #include <algorithm>
+#ifdef __EMSCRIPTEN__
+#include <sys/stat.h>
+#endif
 
 #include "common/utf8.h"
 #include "common/b64.h"
@@ -428,6 +431,22 @@ bool Filesystem::mountFullPath(const char *archive, const char *mountpoint, Moun
 	if (isMounted(canonarchive))
 		return false;
 
+#ifdef LOVE_EMSCRIPTEN
+	auto isAllowedBrowserRoot = [](const std::string &p, const char *root) -> bool {
+		const size_t rlen = strlen(root);
+		return p == root || (p.size() > rlen && p.compare(0, rlen, root) == 0 && p[rlen] == '/');
+	};
+	const bool inGame = isAllowedBrowserRoot(canonarchive, "/game");
+	const bool inSave = isAllowedBrowserRoot(canonarchive, "/save");
+	if (!inGame && !inSave)
+		return false;
+	if (inGame && permissions == MOUNT_PERMISSIONS_READWRITE)
+		return false;
+	struct stat st = {};
+	if (stat(canonarchive.c_str(), &st) != 0)
+		return false;
+#endif
+
 #ifdef LOVE_ANDROID
 	if (strncmp(archive, "content://", 10) == 0)
 	{
@@ -701,6 +720,30 @@ std::string Filesystem::getFullCommonPath(CommonPath path)
 	case COMMONPATH_USER_DOCUMENTS:
 		// TODO: something more idiomatic / useful?
 		fullPaths[path] = normalize(storagepath + "/Documents/");
+		break;
+	case COMMONPATH_MAX_ENUM:
+		break;
+	}
+
+#elif defined(LOVE_EMSCRIPTEN)
+
+	switch (path)
+	{
+	case COMMONPATH_APP_SAVEDIR:
+	case COMMONPATH_APP_DOCUMENTS:
+		// Handled above.
+		break;
+	case COMMONPATH_USER_HOME:
+		fullPaths[path] = "/save";
+		break;
+	case COMMONPATH_USER_APPDATA:
+		fullPaths[path] = "/save";
+		break;
+	case COMMONPATH_USER_DESKTOP:
+		fullPaths[path] = "/save/Desktop";
+		break;
+	case COMMONPATH_USER_DOCUMENTS:
+		fullPaths[path] = "/save/Documents";
 		break;
 	case COMMONPATH_MAX_ENUM:
 		break;
