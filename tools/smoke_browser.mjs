@@ -229,6 +229,18 @@ function love.load()
   local fn_v2 = assert(loadstring(raw_v2, "mem_lj_v2"))
   local res_v2 = fn_v2()
   assert(res_v2["\u6d4b\u8bd5"] == "\\001\\002OK:V2", "loadstring LJ v2 failed")
+  -- Verify load(reader_fn) error handling runs inside luaD_pcall cleanly (no uncaught error / leak)
+  local load_ok, load_fn, load_err = pcall(load, function() error("boom") end)
+  assert(load_ok == true and load_fn == nil and type(load_err) == "string" and load_err:find("boom", 1, true),
+    "load(reader) error contract broken")
+  local step_n = 0
+  local load_ok2, load_fn2, load_err2 = pcall(load, function()
+    step_n = step_n + 1
+    if step_n == 1 then return "\\027LJ" end
+    error("boom2")
+  end)
+  assert(load_ok2 == true and load_fn2 == nil and type(load_err2) == "string" and load_err2:find("boom2", 1, true),
+    "load(binary reader) error contract broken")
 
   -- Verify LuaJIT 2.1 stdlib parity
   assert(string.format("%s=%s", "flag", true) == "flag=true")
@@ -252,11 +264,13 @@ function love.load()
   local bdata = love.data.newByteData("RETROM12")
   assert(ffi.string(ffi.cast("const uint8_t *", bdata:getFFIPointer()), 8) == "RETROM12")
 
-  -- Verify wrap_ImageData FFI pixel struct cdefs are registered when ffi is present
+  -- Verify wrap_ImageData FFI pixel struct cdefs & ffifuncs are registered while methods stay native C
   local imgd = love.image.newImageData(4, 4, "rgba8")
+  assert(imgd.ffifuncs ~= nil, "ImageData.ffifuncs missing")
+  assert(debug.getinfo(imgd.getPixel, "S").what == "C", "ImageData:getPixel should stay native C when JIT is off")
   imgd:setPixel(1, 1, 0.25, 0.5, 0.75, 1.0)
   local r, g, b, a = imgd:getPixel(1, 1)
-  assert(math.abs(r - 0.25) < 0.02 and math.abs(g - 0.5) < 0.02 and math.abs(b - 0.75) < 0.02 and a > 0.99, "ImageData FFI get/setPixel failed")
+  assert(math.abs(r - 0.25) < 0.02 and math.abs(g - 0.5) < 0.02 and math.abs(b - 0.75) < 0.02 and a > 0.99, "ImageData get/setPixel failed")
   local pxptr = ffi.cast("struct ImageData_Pixel_RGBA8 *", imgd:getFFIPointer())
   assert(pxptr[1 * 4 + 1].r >= 60 and pxptr[1 * 4 + 1].g >= 124 and pxptr[1 * 4 + 1].b >= 188, "ImageData_Pixel_RGBA8 cast failed")
 

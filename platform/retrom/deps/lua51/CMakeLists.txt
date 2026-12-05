@@ -39,6 +39,7 @@ set(LUA_CORE_SOURCES
 
 add_library(lua STATIC ${LUA_CORE_SOURCES})
 target_include_directories(lua PUBLIC "${LUA_SRC_DIR}/src")
+target_compile_definitions(lua PRIVATE LOVE_RETROM_LJD2=1)
 target_compile_options(lua PRIVATE -w)
 
 install(TARGETS lua ARCHIVE DESTINATION lib)

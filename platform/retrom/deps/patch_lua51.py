@@ -7,8 +7,9 @@
 4. src/lbaselib.c: xpcall(f, msgh [, arg1, ...]) forwarding extra arguments.
 5. Lua 5.2 `goto` / `::label::` + empty `;` statement + OP_JMP upvalue close
    (`llex.h`, `llex.c`, `lcode.h`, `lcode.c`, `lparser.h`, `lparser.c`, `ldo.c`, `lvm.c`).
-6. Transparent LuaJIT bytecode (`\\x1bLJ\\x01` / `\\x1bLJ\\x02`) decompilation hook in `lapi.c` `lua_load`
-   via `retrom_ljd2_decompile` (covering main, conf.lua, boot.lua, love.thread, loadstring, load).
+6. Transparent LuaJIT bytecode (`\\x1bLJ\\x01` / `\\x1bLJ\\x02`) decompilation hook in `ldo.c`
+   `f_parser` / `luaD_protectedparser` via `retrom_ljd2_decompile` (under `LOVE_RETROM_LJD2`),
+   covering main, conf.lua, boot.lua, love.thread, loadstring, and load with leak-free cleanup.
 """
 import pathlib
 import sys
@@ -352,7 +353,27 @@ struct BlockCnt;  /* defined in lparser.c */""",
         "lparser.h luaY_parser signature",
     )
 
-    # 5f. ldo.c: hold Dyndata in SParser and free it cleanly after luaD_pcall
+    # 5f. ldo.c: hold Dyndata + optional LuaJIT bytecode buffers in SParser and free unconditionally after luaD_pcall
+    patch_once(
+        src / "ldo.c",
+        """#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>""",
+        """#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef LOVE_RETROM_LJD2
+extern int retrom_ljd2_decompile(
+    const unsigned char *in_data,
+    size_t in_len,
+    const char *name,
+    char **out_buf,
+    size_t *out_len,
+    char *err_buf,
+    size_t err_cap);
+#endif""",
+        "ldo.c ljd2 extern",
+    )
     patch_once(
         src / "ldo.c",
         """struct SParser {  /* data to `f_parser' */
@@ -393,7 +414,25 @@ int luaD_protectedparser (lua_State *L, ZIO *z, const char *name) {
   Mbuffer buff;  /* buffer to be used by the scanner */
   Dyndata dyd;  /* dynamic structures used by the parser */
   const char *name;
+  char *rawbuf;  /* optional buffered binary chunk */
+  char *decompiled;  /* optional decompiled LuaJIT source */
 };
+
+#ifdef LOVE_RETROM_LJD2
+struct RetromMemReader {
+  const char *data;
+  size_t size;
+};
+
+static const char *retrom_mem_reader (lua_State *L, void *ud, size_t *sz) {
+  struct RetromMemReader *mr = (struct RetromMemReader *)ud;
+  (void)L;
+  if (mr->size == 0) return NULL;
+  *sz = mr->size;
+  mr->size = 0;
+  return mr->data;
+}
+#endif
 
 static void f_parser (lua_State *L, void *ud) {
   int i;
@@ -402,9 +441,75 @@ static void f_parser (lua_State *L, void *ud) {
   struct SParser *p = cast(struct SParser *, ud);
   int c = luaZ_lookahead(p->z);
   luaC_checkGC(L);
+#ifdef LOVE_RETROM_LJD2
+  if (c == LUA_SIGNATURE[0]) {
+    size_t cap = 4096;
+    size_t len = 0;
+    char *raw = (char *)malloc(cap);
+    ZIO memz;
+    struct RetromMemReader mr;
+    if (!raw) luaD_throw(L, LUA_ERRMEM);
+    p->rawbuf = raw;
+    for (;;) {
+      if (p->z->n > 0) {
+        size_t avail = p->z->n;
+        if (len + avail > cap) {
+          while (len + avail > cap) cap *= 2;
+          raw = (char *)realloc(p->rawbuf, cap);
+          if (!raw) luaD_throw(L, LUA_ERRMEM);
+          p->rawbuf = raw;
+        }
+        memcpy(p->rawbuf + len, p->z->p, avail);
+        len += avail;
+        p->z->p += avail;
+        p->z->n = 0;
+      }
+      {
+        int ch = luaZ_fill(p->z);
+        if (ch == EOZ) break;
+        if (len + 1 > cap) {
+          cap *= 2;
+          raw = (char *)realloc(p->rawbuf, cap);
+          if (!raw) luaD_throw(L, LUA_ERRMEM);
+          p->rawbuf = raw;
+        }
+        p->rawbuf[len++] = (char)ch;
+      }
+    }
+    if (len >= 4 &&
+        (unsigned char)p->rawbuf[0] == 0x1b &&
+        p->rawbuf[1] == 'L' &&
+        p->rawbuf[2] == 'J' &&
+        (p->rawbuf[3] == 1 || p->rawbuf[3] == 2)) {
+      char errbuf[256];
+      size_t declen = 0;
+      errbuf[0] = '\\0';
+      if (retrom_ljd2_decompile(
+            (const unsigned char *)p->rawbuf, len, p->name,
+            &p->decompiled, &declen, errbuf, sizeof(errbuf)) != 0 ||
+          p->decompiled == NULL) {
+        luaO_pushfstring(L, "%s",
+                         errbuf[0] ? errbuf : "failed to decompile LuaJIT bytecode");
+        luaD_throw(L, LUA_ERRSYNTAX);
+      }
+      mr.data = p->decompiled;
+      mr.size = declen;
+      luaZ_init(L, &memz, retrom_mem_reader, &mr);
+      tf = luaY_parser(L, &memz, &p->buff, &p->dyd, p->name);
+    } else {
+      mr.data = p->rawbuf;
+      mr.size = len;
+      luaZ_init(L, &memz, retrom_mem_reader, &mr);
+      tf = luaU_undump(L, &memz, &p->buff, p->name);
+    }
+  } else {
+    tf = luaY_parser(L, p->z, &p->buff, &p->dyd, p->name);
+  }
+#else
   tf = (c == LUA_SIGNATURE[0])
     ? luaU_undump(L, p->z, &p->buff, p->name)
     : luaY_parser(L, p->z, &p->buff, &p->dyd, p->name);
+#endif
   cl = luaF_newLclosure(L, tf->nups, hvalue(gt(L)));
   cl->l.p = tf;
   for (i = 0; i < tf->nups; i++)  /* initialize eventual upvalues */
@@ -418,6 +523,8 @@ int luaD_protectedparser (lua_State *L, ZIO *z, const char *name) {
   struct SParser p;
   int status;
   p.z = z; p.name = name;
+  p.rawbuf = NULL;
+  p.decompiled = NULL;
   p.dyd.gt.arr = NULL; p.dyd.gt.n = 0; p.dyd.gt.size = 0;
   p.dyd.label.arr = NULL; p.dyd.label.n = 0; p.dyd.label.size = 0;
   luaZ_initbuffer(L, &p.buff);
@@ -425,9 +532,11 @@ int luaD_protectedparser (lua_State *L, ZIO *z, const char *name) {
   luaZ_freebuffer(L, &p.buff);
   luaM_freearray(L, p.dyd.gt.arr, p.dyd.gt.size, Labeldesc);
   luaM_freearray(L, p.dyd.label.arr, p.dyd.label.size, Labeldesc);
+  if (p.decompiled) free(p.decompiled);
+  if (p.rawbuf) free(p.rawbuf);
   return status;
 }""",
-        "ldo.c SParser Dyndata",
+        "ldo.c f_parser and luaD_protectedparser",
     )
 
     # 5g. lparser.c: BlockCnt fields, label/goto helpers, leaveblock/open_func/close_func, statements
@@ -636,8 +745,8 @@ static void close_func (LexState *ls) {
   lua_State *L = ls->L;
   FuncState *fs = ls->fs;
   Proto *f = fs->f;
-  luaK_ret(fs, 0, 0);  /* final return */
-  leaveblock(fs);""",
+  leaveblock(fs);  /* close root function block and resolve labels/gotos */
+  luaK_ret(fs, 0, 0);  /* final return */""",
         "lparser.c open_func/close_func root block",
     )
     patch_once(
@@ -654,6 +763,7 @@ static void close_func (LexState *ls) {
   BlockCnt bl;
   lexstate.buff = buff;
   lexstate.dyd = dyd;
+  dyd->gt.n = dyd->label.n = 0;
   luaX_setinput(L, &lexstate, z, luaS_new(L, name));
   open_func(&lexstate, &funcstate, &bl);""",
         "lparser.c luaY_parser",
@@ -738,178 +848,6 @@ static void expr (LexState *ls, expdesc *v);""",
     }
     default: {""",
         "lparser.c statement cases",
-    )
-
-    # 6. lapi.c: intercept \x1bLJ\x01 and \x1bLJ\x02 in lua_load via retrom_ljd2_decompile
-    patch_once(
-        src / "lapi.c",
-        """LUA_API int lua_load (lua_State *L, lua_Reader reader, void *data,
-                      const char *chunkname) {
-  ZIO z;
-  int status;
-  lua_lock(L);
-  if (!chunkname) chunkname = "?";
-  luaZ_init(L, &z, reader, data);
-  status = luaD_protectedparser(L, &z, chunkname);
-  lua_unlock(L);
-  return status;
-}""",
-        """#include <stdlib.h>
-
-extern int retrom_ljd2_decompile(
-    const unsigned char *in_data,
-    size_t in_len,
-    const char *name,
-    char **out_buf,
-    size_t *out_len,
-    char *err_buf,
-    size_t err_cap);
-
-typedef struct RetromReplayReader {
-  const char *head;
-  size_t head_len;
-  int head_sent;
-  lua_Reader orig_reader;
-  void *orig_data;
-} RetromReplayReader;
-
-static const char *retrom_replay_read (lua_State *L, void *ud, size_t *sz) {
-  RetromReplayReader *r = (RetromReplayReader *)ud;
-  if (!r->head_sent) {
-    r->head_sent = 1;
-    *sz = r->head_len;
-    return r->head;
-  }
-  return r->orig_reader(L, r->orig_data, sz);
-}
-
-typedef struct RetromMemReader {
-  const char *buf;
-  size_t len;
-  int sent;
-} RetromMemReader;
-
-static const char *retrom_mem_read (lua_State *L, void *ud, size_t *sz) {
-  RetromMemReader *r = (RetromMemReader *)ud;
-  (void)L;
-  if (r->sent) {
-    *sz = 0;
-    return NULL;
-  }
-  r->sent = 1;
-  *sz = r->len;
-  return r->buf;
-}
-
-LUA_API int lua_load (lua_State *L, lua_Reader reader, void *data,
-                      const char *chunkname) {
-  ZIO z;
-  int status;
-  lua_lock(L);
-  if (!chunkname) chunkname = "?";
-  if (retrom_ljd2_decompile != NULL) {
-    size_t first_sz = 0;
-    const char *first = reader(L, data, &first_sz);
-    while (first != NULL && first_sz == 0) {
-      first = reader(L, data, &first_sz);
-    }
-    if (first == NULL || first_sz == 0) {
-      RetromMemReader empty = { "", 0, 1 };
-      luaZ_init(L, &z, retrom_mem_read, &empty);
-      status = luaD_protectedparser(L, &z, chunkname);
-      lua_unlock(L);
-      return status;
-    }
-    if ((unsigned char)first[0] == 0x1B) {
-      size_t cap = first_sz < 64 ? 64 : first_sz;
-      unsigned char *buf = (unsigned char *)malloc(cap);
-      if (buf == NULL) {
-        lua_pushliteral(L, "not enough memory");
-        lua_unlock(L);
-        return LUA_ERRMEM;
-      }
-      size_t total = first_sz;
-      memcpy(buf, first, first_sz);
-      /* Read at least 4 bytes to inspect signature: \\x1bLJ\\x01 or \\x1bLJ\\x02 */
-      while (total < 4) {
-        size_t nsz = 0;
-        const char *nxt = reader(L, data, &nsz);
-        if (nxt == NULL || nsz == 0) break;
-        if (total + nsz > cap) {
-          size_t ncap = cap * 2;
-          while (ncap < total + nsz) ncap *= 2;
-          unsigned char *nb = (unsigned char *)realloc(buf, ncap);
-          if (!nb) {
-            free(buf);
-            lua_pushliteral(L, "not enough memory");
-            lua_unlock(L);
-            return LUA_ERRMEM;
-          }
-          buf = nb;
-          cap = ncap;
-        }
-        memcpy(buf + total, nxt, nsz);
-        total += nsz;
-      }
-      if (total >= 4 && buf[0] == 0x1B && buf[1] == 'L' && buf[2] == 'J' &&
-          (buf[3] == 1 || buf[3] == 2)) {
-        for (;;) {
-          size_t nsz = 0;
-          const char *nxt = reader(L, data, &nsz);
-          if (nxt == NULL || nsz == 0) break;
-          if (total + nsz > cap) {
-            size_t ncap = cap * 2;
-            while (ncap < total + nsz) ncap *= 2;
-            unsigned char *nb = (unsigned char *)realloc(buf, ncap);
-            if (!nb) {
-              free(buf);
-              lua_pushliteral(L, "not enough memory");
-              lua_unlock(L);
-              return LUA_ERRMEM;
-            }
-            buf = nb;
-            cap = ncap;
-          }
-          memcpy(buf + total, nxt, nsz);
-          total += nsz;
-        }
-        char *decompiled = NULL;
-        size_t decompiled_len = 0;
-        char err_buf[256] = {0};
-        int rc = retrom_ljd2_decompile(buf, total, chunkname, &decompiled, &decompiled_len, err_buf, sizeof(err_buf));
-        free(buf);
-        if (rc != 0 || decompiled == NULL) {
-          if (decompiled) free(decompiled);
-          lua_pushstring(L, err_buf[0] ? err_buf : "failed to decompile LuaJIT bytecode");
-          lua_unlock(L);
-          return LUA_ERRSYNTAX;
-        }
-        RetromMemReader mr = { decompiled, decompiled_len, 0 };
-        luaZ_init(L, &z, retrom_mem_read, &mr);
-        status = luaD_protectedparser(L, &z, chunkname);
-        free(decompiled);
-        lua_unlock(L);
-        return status;
-      }
-      RetromReplayReader rr = { (const char *)buf, total, 0, reader, data };
-      luaZ_init(L, &z, retrom_replay_read, &rr);
-      status = luaD_protectedparser(L, &z, chunkname);
-      free(buf);
-      lua_unlock(L);
-      return status;
-    }
-    RetromReplayReader rr = { first, first_sz, 0, reader, data };
-    luaZ_init(L, &z, retrom_replay_read, &rr);
-    status = luaD_protectedparser(L, &z, chunkname);
-    lua_unlock(L);
-    return status;
-  }
-  luaZ_init(L, &z, reader, data);
-  status = luaD_protectedparser(L, &z, chunkname);
-  lua_unlock(L);
-  return status;
-}""",
-        "lapi.c lua_load ljd2 hook",
     )
 
     return 0

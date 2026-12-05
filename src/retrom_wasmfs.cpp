@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Retrom Project
  * Licensed under the zlib License (see LICENSE).
  *
- * Custom Emscripten WasmFS backends for LÖVE 11.5:
+ * Custom Emscripten WasmFS backends for LÖVE 12.0:
  *   /game -> Read-only lazy 256 KiB Range-backed Content I/O v1 backend (16 MiB LRU)
  *   /save -> Thread-safe writable tracking save backend streaming to host SaveStore
  */
@@ -578,9 +578,9 @@ public:
 	RetromSaveDataFile(mode_t mode, wasmfs::backend_t backend, std::string rel_path)
 		: DataFile(mode, backend), rel_path_(std::move(rel_path)) {}
 
-	void set_rel_path(std::string next_path) {
+	void set_rel_path(std::string next_path, bool replaced_existing_host_entry = false) {
 		rel_path_ = std::move(next_path);
-		emitted_to_host_ = false;
+		emitted_to_host_ = replaced_existing_host_entry;
 	}
 
 	void seed_bytes(const std::vector<uint8_t> &bytes) {
@@ -719,7 +719,9 @@ protected:
 			}
 		}
 		auto existing = find_entry(name);
+		bool replaced_data_file = false;
 		if (existing != entries_.end()) {
+			replaced_data_file = (existing->child != file && existing->child->is<wasmfs::DataFile>());
 			existing->child->locked().setParent(nullptr);
 			entries_.erase(existing);
 		}
@@ -727,11 +729,13 @@ protected:
 		entries_.push_back(ChildEntry{name, ascii_lower(name), file});
 		if (file->is<wasmfs::DataFile>()) {
 			auto sf = std::static_pointer_cast<RetromSaveDataFile>(file);
-			sf->set_rel_path(next_path);
+			sf->set_rel_path(next_path, replaced_data_file);
 			if (!old_path.empty() && old_path != next_path) {
 				notify_save_remove(old_path);
 			}
 			sf->emit_current_snapshot();
+		} else if (replaced_data_file) {
+			notify_save_remove(next_path);
 		}
 		return 0;
 	}
