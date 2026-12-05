@@ -1785,32 +1785,34 @@ bool OpenGL::isPixelFormatSupported(PixelFormat pixelformat, bool rendertarget, 
 	case PIXELFORMAT_RG16F:
 		if (GLAD_VERSION_1_0)
 			return GLAD_VERSION_3_0 || (GLAD_ARB_texture_float && GLAD_ARB_half_float_pixel && GLAD_ARB_texture_rg);
-		else if (rendertarget && !GLAD_EXT_color_buffer_half_float)
-			return false;
+		else if (rendertarget)
+			return (GLAD_ES_VERSION_3_0 && GLAD_EXT_color_buffer_float)
+				|| (GLAD_EXT_color_buffer_half_float && (GLAD_ES_VERSION_3_0 || (GLAD_OES_texture_half_float && GLAD_EXT_texture_rg)));
 		else
 			return GLAD_ES_VERSION_3_0 || (GLAD_OES_texture_half_float && GLAD_EXT_texture_rg);
 	case PIXELFORMAT_RGBA16F:
 		if (GLAD_VERSION_1_0)
 			return GLAD_VERSION_3_0 || (GLAD_ARB_texture_float && GLAD_ARB_half_float_pixel);
-		else if (rendertarget && !GLAD_EXT_color_buffer_half_float)
-			return false;
+		else if (rendertarget)
+			return (GLAD_ES_VERSION_3_0 && GLAD_EXT_color_buffer_float)
+				|| (GLAD_EXT_color_buffer_half_float && (GLAD_ES_VERSION_3_0 || GLAD_OES_texture_half_float));
 		else
 			return GLAD_ES_VERSION_3_0 || GLAD_OES_texture_half_float;
 	case PIXELFORMAT_R32F:
 	case PIXELFORMAT_RG32F:
 		if (GLAD_VERSION_1_0)
 			return GLAD_VERSION_3_0 || (GLAD_ARB_texture_float && GLAD_ARB_texture_rg);
-		else if (!rendertarget)
-			return GLAD_ES_VERSION_3_0 || (GLAD_OES_texture_float && GLAD_EXT_texture_rg);
+		else if (rendertarget)
+			return GLAD_ES_VERSION_3_0 && GLAD_EXT_color_buffer_float;
 		else
-			return false;
+			return GLAD_ES_VERSION_3_0 || (GLAD_OES_texture_float && GLAD_EXT_texture_rg);
 	case PIXELFORMAT_RGBA32F:
 		if (GLAD_VERSION_1_0)
 			return GLAD_VERSION_3_0 || GLAD_ARB_texture_float;
-		else if (!rendertarget)
-			return GLAD_ES_VERSION_3_0 || GLAD_OES_texture_float;
+		else if (rendertarget)
+			return GLAD_ES_VERSION_3_0 && GLAD_EXT_color_buffer_float;
 		else
-			return false;
+			return GLAD_ES_VERSION_3_0 || GLAD_OES_texture_float;
 
 	case PIXELFORMAT_LA8:
 		return !rendertarget;
@@ -1824,9 +1826,10 @@ bool OpenGL::isPixelFormatSupported(PixelFormat pixelformat, bool rendertarget, 
 		return GLAD_ES_VERSION_3_0 || GLAD_VERSION_1_0;
 	case PIXELFORMAT_RG11B10F:
 		if (rendertarget)
-			return GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_color_buffer_packed_float;
+			return GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_color_buffer_packed_float
+				|| (GLAD_ES_VERSION_3_0 && GLAD_EXT_color_buffer_float);
 		else
-			return GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_texture_packed_float;
+			return GLAD_VERSION_3_0 || GLAD_ES_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_texture_packed_float;
 
 	case PIXELFORMAT_STENCIL8:
 		return rendertarget && !readable;

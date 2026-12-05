@@ -95,6 +95,22 @@ ExternalProject_Add(
 )
 
 ExternalProject_Add(
+  ljd2
+  DOWNLOAD_DIR "${LOVE_DOWNLOAD_DIR}"
+  URL https://github.com/marsinator358/luajit-decompiler-v2/archive/6a8a0cec48fdf175dddaca5d3fbfe3aa59b5550a.tar.gz
+  URL_HASH SHA256=41eda764f11fe540abe08a180c9720f1619011e1672c8c4d54d40c014aa5d2bb
+  DOWNLOAD_NAME luajit-decompiler-v2-6a8a0cec.tar.gz
+  PATCH_COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/patch_ljd2.py" <SOURCE_DIR>
+  CONFIGURE_COMMAND ${CMAKE_COMMAND}
+    -S "${CMAKE_CURRENT_LIST_DIR}/ljd2"
+    -B <BINARY_DIR>
+    ${COMMON_CMAKE_ARGS}
+    -DLJD2_SRC_DIR=<SOURCE_DIR>
+  BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel 4
+  INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
+)
+
+ExternalProject_Add(
   love
   SOURCE_DIR "${LOVE_SOURCE_DIR}"
   CMAKE_ARGS
@@ -103,4 +119,4 @@ ExternalProject_Add(
     -DLOVE_INSTALL_DIR=${LOVE_INSTALL_DIR}
   BUILD_ALWAYS YES
 )
-ExternalProject_Add_StepDependencies(love configure lua51 libffi cffi_lua libtheora)
+ExternalProject_Add_StepDependencies(love configure lua51 libffi cffi_lua libtheora ljd2)

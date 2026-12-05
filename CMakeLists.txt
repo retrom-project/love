@@ -122,6 +122,7 @@ if(EMSCRIPTEN)
 		"${RETROM_DEPS_PREFIX}/lib/libffi.a"
 		"${RETROM_DEPS_PREFIX}/lib/libtheoradec.a"
 		"${LOVE_LUA_LIBRARY}"
+		"${RETROM_DEPS_PREFIX}/lib/libljd2.a"
 	)
 elseif(MEGA)
 	# LOVE_MSVC_DLLS contains runtime DLLs that should be bundled with the love
@@ -1882,7 +1883,7 @@ if(EMSCRIPTEN)
 		-sSTACK_SIZE=2097152
 		-sDEFAULT_PTHREAD_STACK_SIZE=2097152
 		-sPROXY_TO_PTHREAD=1
-		-sPTHREAD_POOL_SIZE=16
+		-sPTHREAD_POOL_SIZE=32
 		-sOFFSCREEN_FRAMEBUFFER=1
 		-sWASMFS=1
 		-sEXIT_RUNTIME=0

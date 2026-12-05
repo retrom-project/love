@@ -28,6 +28,7 @@ The Retrom LÖVE WebAssembly core (`love.wasm`, `love.js`, `love-bridge.mjs`) in
 - **libffi 3.4.7** — https://github.com/libffi/libffi/releases/download/v3.4.7/libffi-3.4.7.tar.gz — MIT License
 - **cffi-lua 0.2.4** — https://github.com/q66/cffi-lua/archive/refs/tags/v0.2.4.tar.gz — MIT License
 - **libtheora 1.1.1 (libtheoradec)** — https://downloads.xiph.org/releases/theora/libtheora-1.1.1.tar.gz — BSD-3-Clause License
+- **LuaJIT Decompiler v2 (`6a8a0cec48fdf175dddaca5d3fbfe3aa59b5550a`)** — https://github.com/marsinator358/luajit-decompiler-v2 — MIT License (Copyright (C) 2023 marsinator358)
 
 ## Emscripten 6.0.9 Ports & Runtime Libraries
 - **Emscripten runtime & OpenAL WebAudio shim (`-lopenal`)** — MIT / UIUC NCSA License

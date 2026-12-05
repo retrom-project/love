@@ -28,6 +28,7 @@
 
 #include <stddef.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef LOVE_EMSCRIPTEN
@@ -66,6 +67,7 @@ public:
 	glslang::TShader *getGLSLangShader() const { return glslangShader; }
 #ifdef LOVE_EMSCRIPTEN
 	const std::vector<RetromUniformDefault> &getUniformDefaults() const { return uniformDefaults; }
+	const std::unordered_map<std::string, std::string> &getUniformRenames() const { return uniformRenames; }
 #endif
 
 	static bool getConstant(const char *in, StageType &out);
@@ -83,6 +85,7 @@ private:
 	glslang::TShader *glslangShader;
 #ifdef LOVE_EMSCRIPTEN
 	std::vector<RetromUniformDefault> uniformDefaults;
+	std::unordered_map<std::string, std::string> uniformRenames;
 #endif
 
 	static StringMap<StageType, STAGE_MAX_ENUM>::Entry stageNameEntries[];

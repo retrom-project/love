@@ -44,6 +44,11 @@ This distribution contains code from the following projects (full license text b
 	License: MIT/Expat
 	LuaJIT is Copyright (c) 2005-2016 Mike Pall
 
+ - LuaJIT Decompiler v2
+	Website: https://github.com/marsinator358/luajit-decompiler-v2
+	License: MIT/Expat
+	Copyright (C) 2023 marsinator358
+
  - Lua's UTF-8 module
 	Website: https://www.lua.org/
 	License: MIT/Expat
