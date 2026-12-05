@@ -164,6 +164,9 @@ private:
 
 	// The Pool.
 	Pool *pool;
+#ifdef LOVE_EMSCRIPTEN
+	float userVolume = 1.0f;
+#endif
 
 	class PoolThread: public thread::Threadable
 	{

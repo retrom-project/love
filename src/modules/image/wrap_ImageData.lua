@@ -38,20 +38,11 @@ local function clamp01(x)
 	return min(max(x, 0), 1)
 end
 
--- Everything below this point is efficient FFI replacements for existing
--- ImageData functionality.
-
-if type(jit) ~= "table" or not jit.status() then
-	-- LuaJIT's FFI is *much* slower than LOVE's regular methods when the JIT
-	-- compiler is disabled.
-	return
-end
+-- Register ImageData FFI pixel structs and C helpers whenever `ffi` is available,
+-- even when JIT is disabled (e.g. WebAssembly + cffi-lua).
 
 local status, ffi = pcall(require, "ffi")
 if not status then return end
-
-local bitstatus, bit = pcall(require, "bit")
-if not bitstatus then return end
 
 pcall(ffi.cdef, [[
 typedef struct Proxy Proxy;
@@ -95,6 +86,19 @@ struct ImageData_Pixel_RG11B10F { uint32_t rgb; };
 ]])
 
 local ffifuncs = ffi.cast("FFI_ImageData **", ffifuncspointer_str)[0]
+ImageData.ffifuncs = ffifuncs
+
+-- Everything below this point is efficient FFI replacements for existing
+-- ImageData functionality.
+
+if type(jit) ~= "table" or not jit.status() then
+	-- LuaJIT's FFI is *much* slower than LOVE's regular methods when the JIT
+	-- compiler is disabled.
+	return
+end
+
+local bitstatus, bit = pcall(require, "bit")
+if not bitstatus then return end
 
 local conversions = {
 	r8 = {

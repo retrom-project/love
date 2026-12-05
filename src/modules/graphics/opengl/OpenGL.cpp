@@ -828,7 +828,13 @@ void OpenGL::setEnableState(EnableState enablestate, bool enable)
 		glstate = GL_CULL_FACE;
 		break;
 	case ENABLE_FRAMEBUFFER_SRGB:
+#ifdef LOVE_EMSCRIPTEN
+		// WebGL 2 has no GL_FRAMEBUFFER_SRGB capability toggle.
+		state.enableState[enablestate] = enable;
+		return;
+#else
 		glstate = GL_FRAMEBUFFER_SRGB;
+#endif
 		break;
 	case ENABLE_MAX_ENUM:
 		break;
@@ -1196,6 +1202,11 @@ bool OpenGL::rawTexStorage(TextureType target, int levels, PixelFormat pixelform
 	}
 
 	bool usetexstorage = isTexStorageSupported();
+#ifdef LOVE_EMSCRIPTEN
+	// Unsized WebGL 2 formats (GL_LUMINANCE_ALPHA / GL_LUMINANCE) cannot use glTexStorage2D.
+	if (fmt.internalformat == GL_LUMINANCE_ALPHA || fmt.internalformat == GL_LUMINANCE)
+		usetexstorage = false;
+#endif
 
 	// The fallback for bugs.brokenR8PixelFormat is GL_LUMINANCE, which doesn't have a sized
 	// version in ES3 so it can't be used with glTexStorage.
@@ -1601,6 +1612,13 @@ OpenGL::TextureFormat OpenGL::convertPixelFormat(PixelFormat pixelformat)
 		break;
 
 	case PIXELFORMAT_LA8_UNORM:
+#ifdef LOVE_EMSCRIPTEN
+		// WebGL 2 removes GL_TEXTURE_SWIZZLE_* but supports unsized
+		// GL_LUMINANCE_ALPHA via glTexImage2D / glTexSubImage2D.
+		f.internalformat = GL_LUMINANCE_ALPHA;
+		f.externalformat = GL_LUMINANCE_ALPHA;
+		f.type = GL_UNSIGNED_BYTE;
+#else
 		if (gl.isCoreProfile() || GLAD_ES_VERSION_3_0)
 		{
 			f.internalformat = GL_RG8;
@@ -1616,6 +1634,7 @@ OpenGL::TextureFormat OpenGL::convertPixelFormat(PixelFormat pixelformat)
 			f.externalformat = GL_LUMINANCE_ALPHA;
 			f.type = GL_UNSIGNED_BYTE;
 		}
+#endif
 		break;
 
 	case PIXELFORMAT_RGBA4_UNORM:
@@ -2041,7 +2060,7 @@ uint32 OpenGL::getPixelFormatUsageFlags(PixelFormat pixelformat)
 			flags |= computewrite;
 		break;
 	case PIXELFORMAT_RG11B10_FLOAT:
-		if (GLAD_ES_VERSION_3_1 || GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_texture_packed_float)
+		if (GLAD_ES_VERSION_3_0 || GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_texture_packed_float)
 			flags |= commonsample;
 		if (GLAD_VERSION_3_0 || GLAD_EXT_packed_float || GLAD_APPLE_color_buffer_packed_float)
 			flags |= commonrender;

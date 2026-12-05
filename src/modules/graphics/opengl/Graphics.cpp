@@ -1065,6 +1065,12 @@ void Graphics::discard(OpenGL::FramebufferTarget target, const std::vector<bool>
 	// glDiscardFramebuffer uses different attachment enums for the default FBO.
 	if (gl.getFramebuffer(target) == 0)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		// Under -sOFFSCREEN_FRAMEBUFFER=1, FBO 0 is backed by an internal WebGL user
+		// framebuffer, so default-framebuffer GL_COLOR/GL_DEPTH/GL_STENCIL attachments
+		// trigger GL_INVALID_ENUM. Skip this optional driver hint on FBO 0.
+		return;
+#endif
 		if (colorbuffers.size() > 0 && colorbuffers[0])
 			attachments.push_back(GL_COLOR);
 

@@ -31,6 +31,12 @@
 
 // C
 #include <cstdlib>
+#include <cmath>
+#include <cstring>
+
+#ifdef LOVE_EMSCRIPTEN
+#include "event/Event.h"
+#endif
 
 namespace love
 {
@@ -39,18 +45,252 @@ namespace joystick
 namespace sdl
 {
 
+#ifdef LOVE_EMSCRIPTEN
+namespace
+{
+
+static const char *kRetromGamepadGUID = "03000000de2800000011000000010000";
+static const char *kRetromGamepadMappingBase =
+	"03000000de2800000011000000010000,Retrom Standard Gamepad,"
+	"a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,"
+	"leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,"
+	"dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,"
+	"leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+
+class RetromVirtualJoystick final : public love::joystick::Joystick
+{
+public:
+	explicit RetromVirtualJoystick(int slot)
+		: slot_(slot)
+		, instanceId_(1000 + slot)
+		, playerIndex_(slot)
+		, connected_(false)
+		, buttonsMask_(0)
+		, axes_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}
+	{
+	}
+
+	void applySnapshot(const RetromGamepadSnapshot &snap)
+	{
+		connected_ = snap.connected;
+		if (connected_)
+		{
+			buttonsMask_ = snap.buttons_mask & 0x7FFFu;
+			axes_[0] = snap.lx;
+			axes_[1] = snap.ly;
+			axes_[2] = snap.rx;
+			axes_[3] = snap.ry;
+			axes_[4] = snap.lt;
+			axes_[5] = snap.rt;
+		}
+		else
+		{
+			buttonsMask_ = 0u;
+			for (int i = 0; i < 6; ++i)
+				axes_[i] = 0.0f;
+		}
+	}
+
+	bool open(int64) override { return false; }
+
+	void close() override
+	{
+		connected_ = false;
+		buttonsMask_ = 0u;
+		for (int i = 0; i < 6; ++i)
+			axes_[i] = 0.0f;
+	}
+
+	bool isConnected() const override { return connected_; }
+	const char *getName() const override { return "Retrom Standard Gamepad"; }
+	JoystickType getJoystickType() const override { return JOYSTICK_TYPE_GAMEPAD; }
+
+	int getAxisCount() const override { return connected_ ? 6 : 0; }
+	int getButtonCount() const override { return connected_ ? 15 : 0; }
+	int getHatCount() const override { return 0; }
+
+	float getAxis(int axisindex) const override
+	{
+		if (!connected_ || axisindex < 0 || axisindex >= 6)
+			return 0.0f;
+		return axes_[axisindex];
+	}
+
+	std::vector<float> getAxes() const override
+	{
+		if (!connected_)
+			return {};
+		return std::vector<float>(axes_, axes_ + 6);
+	}
+
+	Hat getHat(int) const override { return HAT_INVALID; }
+
+	bool isDown(const std::vector<int> &buttonlist) const override
+	{
+		if (!connected_)
+			return false;
+		for (int btn : buttonlist)
+		{
+			if (btn >= 0 && btn < 15 && (buttonsMask_ & (1u << btn)) != 0u)
+				return true;
+		}
+		return false;
+	}
+
+	void setPlayerIndex(int index) override { playerIndex_ = index; }
+	int getPlayerIndex() const override { return connected_ ? playerIndex_ : -1; }
+
+	bool openGamepad(int64) override { return true; }
+	bool isGamepad() const override { return true; }
+	GamepadType getGamepadType() const override { return GAMEPAD_TYPE_VIRTUAL; }
+
+	float getGamepadAxis(GamepadAxis axis) const override
+	{
+		if (!connected_)
+			return 0.0f;
+		int idx = static_cast<int>(axis) - static_cast<int>(GAMEPAD_AXIS_LEFTX);
+		if (idx < 0 || idx >= 6)
+			return 0.0f;
+		return axes_[idx];
+	}
+
+	bool isGamepadDown(const std::vector<GamepadButton> &blist) const override
+	{
+		if (!connected_)
+			return false;
+		for (GamepadButton btn : blist)
+		{
+			int bit = static_cast<int>(btn) - static_cast<int>(GAMEPAD_BUTTON_A);
+			if (bit >= 0 && bit < 15 && (buttonsMask_ & (1u << bit)) != 0u)
+				return true;
+		}
+		return false;
+	}
+
+	JoystickInput getGamepadMapping(const GamepadInput &input) const override
+	{
+		JoystickInput out;
+		out.type = INPUT_TYPE_MAX_ENUM;
+		if (input.type == INPUT_TYPE_BUTTON)
+		{
+			int bit = static_cast<int>(input.button) - static_cast<int>(GAMEPAD_BUTTON_A);
+			if (bit >= 0 && bit < 15)
+			{
+				out.type = INPUT_TYPE_BUTTON;
+				out.button = bit;
+			}
+		}
+		else if (input.type == INPUT_TYPE_AXIS)
+		{
+			int idx = static_cast<int>(input.axis) - static_cast<int>(GAMEPAD_AXIS_LEFTX);
+			if (idx >= 0 && idx < 6)
+			{
+				out.type = INPUT_TYPE_AXIS;
+				out.axis = idx;
+			}
+		}
+		return out;
+	}
+
+	std::string getGamepadMappingString() const override
+	{
+		SDL_GUID sdlguid = SDL_StringToGUID(kRetromGamepadGUID);
+		char *sdlmapping = SDL_GetGamepadMappingForGUID(sdlguid);
+		std::string mapping;
+		if (sdlmapping != nullptr)
+		{
+			mapping = sdlmapping;
+			SDL_free(sdlmapping);
+		}
+		else
+		{
+			mapping = kRetromGamepadMappingBase;
+		}
+		if (!mapping.empty() && mapping.back() != ',')
+			mapping += ",";
+		if (mapping.find("platform:") == std::string::npos)
+			mapping += "platform:" + std::string(SDL_GetPlatform());
+		return mapping;
+	}
+
+	void *getHandle() const override
+	{
+		return reinterpret_cast<void *>(static_cast<uintptr_t>(instanceId_));
+	}
+
+	std::string getGUID() const override { return kRetromGamepadGUID; }
+	int getInstanceID() const override { return instanceId_; }
+	int getID() const override { return slot_; }
+
+	void getDeviceInfo(int &vendorID, int &productID, int &productVersion) const override
+	{
+		vendorID = 0x28DE;
+		productID = 0x1100 + slot_;
+		productVersion = 1;
+	}
+
+	bool isVibrationSupported() override { return false; }
+	bool setVibration(float, float, float) override { return false; }
+	bool setVibration() override { return false; }
+	void getVibration(float &left, float &right) override { left = 0.0f; right = 0.0f; }
+
+	bool hasSensor(Sensor::SensorType) const override { return false; }
+	bool isSensorEnabled(Sensor::SensorType) const override { return false; }
+	void setSensorEnabled(Sensor::SensorType, bool) override {}
+	std::vector<float> getSensorData(Sensor::SensorType) const override { return {}; }
+	PowerType getPowerInfo(int &batteryPercent) const override { batteryPercent = -1; return POWER_UNKNOWN; }
+	ConnectionType getConnectionState() const override { return connected_ ? CONNECTION_WIRED : CONNECTION_UNKNOWN; }
+
+private:
+	int slot_;
+	int instanceId_;
+	int playerIndex_;
+	bool connected_;
+	uint32_t buttonsMask_;
+	float axes_[6];
+};
+
+static inline float snapshotAxis(const RetromGamepadSnapshot &s, int idx)
+{
+	switch (idx)
+	{
+	case 0: return s.lx;
+	case 1: return s.ly;
+	case 2: return s.rx;
+	case 3: return s.ry;
+	case 4: return s.lt;
+	case 5: return s.rt;
+	default: return 0.0f;
+	}
+}
+
+} // namespace
+#endif // LOVE_EMSCRIPTEN
+
 JoystickModule::JoystickModule()
 	: love::joystick::JoystickModule("love.joystick.sdl")
 {
 	if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD))
 		throw love::Exception("Could not initialize SDL joystick subsystem (%s)", SDL_GetError());
 
+#ifdef LOVE_EMSCRIPTEN
+	SDL_AddGamepadMapping(kRetromGamepadMappingBase);
+	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i)
+	{
+		auto *stick = new RetromVirtualJoystick(i);
+		retromSlots[i] = stick;
+		joysticks.push_back(stick);
+		retromPrev[i] = RetromGamepadSnapshot{};
+	}
+	syncRetromGamepads(nullptr);
+#else
 	// Initialize any joysticks which are already connected.
 	int count = 0;
 	SDL_JoystickID *sticks = SDL_GetJoysticks(&count);
 	for (int i = 0; i < count; i++)
 		addJoystick((int64)sticks[i]);
 	SDL_free(sticks);
+#endif
 
 	// Start joystick event watching. Joysticks are automatically added and
 	// removed via love.event.
@@ -118,6 +358,11 @@ love::joystick::Joystick *JoystickModule::getJoystickFromID(int instanceid)
 
 love::joystick::Joystick *JoystickModule::addJoystick(int64 deviceid)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(deviceid);
+	return nullptr;
+#endif
+
 	if (deviceid == 0)
 		return nullptr;
 
@@ -187,6 +432,155 @@ void JoystickModule::removeJoystick(love::joystick::Joystick *joystick)
 		activeSticks.erase(it);
 	}
 }
+
+#ifdef LOVE_EMSCRIPTEN
+void JoystickModule::syncRetromGamepads(std::vector<love::event::Message *> *outMessages)
+{
+	RetromGamepadSnapshot snapshots[RETROM_MAX_GAMEPADS] = {};
+	bool dirty = retrom_poll_gamepad_snapshots(snapshots);
+	if (!dirty && outMessages != nullptr)
+		return;
+
+	love::Type *joysticktype = &love::joystick::Joystick::type;
+
+	auto emitButton = [&](love::joystick::Joystick *stick, int bit, bool pressed) {
+		if (!outMessages)
+			return;
+		{
+			std::vector<Variant> vargs;
+			vargs.reserve(2);
+			vargs.emplace_back(joysticktype, stick);
+			vargs.emplace_back((double)(bit + 1));
+			outMessages->push_back(new love::event::Message(
+				pressed ? "joystickpressed" : "joystickreleased", vargs));
+		}
+		auto padbutton = static_cast<love::joystick::Joystick::GamepadButton>(
+			love::joystick::Joystick::GAMEPAD_BUTTON_A + bit);
+		const char *txt = nullptr;
+		if (love::joystick::Joystick::getConstant(padbutton, txt))
+		{
+			std::vector<Variant> vargs;
+			vargs.reserve(2);
+			vargs.emplace_back(joysticktype, stick);
+			vargs.emplace_back(txt, std::strlen(txt));
+			outMessages->push_back(new love::event::Message(
+				pressed ? "gamepadpressed" : "gamepadreleased", vargs));
+		}
+	};
+
+	auto emitAxis = [&](love::joystick::Joystick *stick, int axisIdx, float value) {
+		if (!outMessages)
+			return;
+		{
+			std::vector<Variant> vargs;
+			vargs.reserve(3);
+			vargs.emplace_back(joysticktype, stick);
+			vargs.emplace_back((double)(axisIdx + 1));
+			vargs.emplace_back((double) value);
+			outMessages->push_back(new love::event::Message("joystickaxis", vargs));
+		}
+		auto padaxis = static_cast<love::joystick::Joystick::GamepadAxis>(
+			love::joystick::Joystick::GAMEPAD_AXIS_LEFTX + axisIdx);
+		const char *txt = nullptr;
+		if (love::joystick::Joystick::getConstant(padaxis, txt))
+		{
+			std::vector<Variant> vargs;
+			vargs.reserve(3);
+			vargs.emplace_back(joysticktype, stick);
+			vargs.emplace_back(txt, std::strlen(txt));
+			vargs.emplace_back((double) value);
+			outMessages->push_back(new love::event::Message("gamepadaxis", vargs));
+		}
+	};
+
+	for (int i = 0; i < RETROM_MAX_GAMEPADS; ++i)
+	{
+		auto *stick = static_cast<RetromVirtualJoystick *>(retromSlots[i]);
+		if (!stick)
+			continue;
+
+		const RetromGamepadSnapshot prev = retromPrev[i];
+		const RetromGamepadSnapshot cur = snapshots[i];
+
+		if (!prev.connected && cur.connected)
+		{
+			RetromGamepadSnapshot zeroed{};
+			zeroed.connected = true;
+			stick->applySnapshot(zeroed);
+			if (std::find(activeSticks.begin(), activeSticks.end(), stick) == activeSticks.end())
+				activeSticks.push_back(stick);
+			recentGamepadGUIDs[stick->getGUID()] = true;
+
+			if (outMessages)
+			{
+				std::vector<Variant> vargs;
+				vargs.emplace_back(joysticktype, stick);
+				outMessages->push_back(new love::event::Message("joystickadded", vargs));
+			}
+
+			stick->applySnapshot(cur);
+			for (int b = 0; b < 15; ++b)
+			{
+				if ((cur.buttons_mask & (1u << b)) != 0u)
+					emitButton(stick, b, true);
+			}
+			for (int a = 0; a < 6; ++a)
+			{
+				float v = snapshotAxis(cur, a);
+				if (std::fabs(v) > 1e-4f)
+					emitAxis(stick, a, v);
+			}
+		}
+		else if (prev.connected && cur.connected)
+		{
+			stick->applySnapshot(cur);
+
+			uint32_t diff = prev.buttons_mask ^ cur.buttons_mask;
+			if (diff != 0u)
+			{
+				for (int b = 0; b < 15; ++b)
+				{
+					if ((diff & (1u << b)) != 0u)
+						emitButton(stick, b, (cur.buttons_mask & (1u << b)) != 0u);
+				}
+			}
+			for (int a = 0; a < 6; ++a)
+			{
+				float pv = snapshotAxis(prev, a);
+				float cv = snapshotAxis(cur, a);
+				if (std::fabs(cv - pv) > 1e-4f)
+					emitAxis(stick, a, cv);
+			}
+		}
+		else if (prev.connected && !cur.connected)
+		{
+			RetromGamepadSnapshot zeroed{};
+			zeroed.connected = true;
+			stick->applySnapshot(zeroed);
+			for (int b = 0; b < 15; ++b)
+			{
+				if ((prev.buttons_mask & (1u << b)) != 0u)
+					emitButton(stick, b, false);
+			}
+			for (int a = 0; a < 6; ++a)
+			{
+				if (std::fabs(snapshotAxis(prev, a)) > 1e-4f)
+					emitAxis(stick, a, 0.0f);
+			}
+
+			removeJoystick(stick);
+			if (outMessages)
+			{
+				std::vector<Variant> vargs;
+				vargs.emplace_back(joysticktype, stick);
+				outMessages->push_back(new love::event::Message("joystickremoved", vargs));
+			}
+		}
+
+		retromPrev[i] = cur;
+	}
+}
+#endif
 
 bool JoystickModule::setGamepadMapping(const std::string &guid, Joystick::GamepadInput gpinput, Joystick::JoystickInput joyinput)
 {

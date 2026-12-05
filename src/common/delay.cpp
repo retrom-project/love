@@ -19,17 +19,26 @@
  **/
 
 #include "delay.h"
+#include "common/config.h"
 
+#ifdef LOVE_EMSCRIPTEN
+#include "retrom_host.h"
+#else
 #include <SDL3/SDL_timer.h>
+#endif
 
 namespace love
 {
 
 void sleep(double ms)
 {
+#ifdef LOVE_EMSCRIPTEN
+	retrom_sleep_ms(ms > 0.0 ? static_cast<unsigned int>(ms) : 0u);
+#else
 	// We don't need to initialize the SDL timer subsystem for SDL_Delay to
 	// function - and doing so causes SDL to create a worker thread.
 	SDL_DelayNS(SDL_NS_PER_MS * ms);
+#endif
 }
 
 } // love

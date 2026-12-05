@@ -36,6 +36,12 @@
 #include "common/ios.h"
 #endif
 
+#ifdef LOVE_EMSCRIPTEN
+#include <emscripten/html5_webgl.h>
+#include "retrom_host.h"
+static int g_em_vsync = 1;
+#endif
+
 // C++
 #include <iostream>
 #include <vector>
@@ -246,6 +252,10 @@ std::vector<Window::ContextAttribs> Window::getContextAttribsList() const
 	// Do we want a debug context?
 	bool debug = love::graphics::isDebugEnabled();
 
+#ifdef LOVE_EMSCRIPTEN
+	return std::vector<ContextAttribs>{{3, 0, true, debug}};
+#endif
+
 	const char *preferGL3hint = SDL_GetHint("LOVE_GRAPHICS_USE_GL3");
 	bool preferGL3 = (preferGL3hint != nullptr && preferGL3hint[0] != '0');
 
@@ -304,7 +314,14 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 	{
 		if (glcontext)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			EMSCRIPTEN_WEBGL_CONTEXT_HANDLE old_ctx =
+				static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(glcontext));
+			emscripten_webgl_make_context_current(0);
+			emscripten_webgl_destroy_context(old_ctx);
+#else
 			SDL_GL_DestroyContext(glcontext);
+#endif
 			glcontext = nullptr;
 		}
 
@@ -318,6 +335,9 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 
 		if (window)
 		{
+#ifdef LOVE_EMSCRIPTEN
+			retrom_remove_event_listeners_sync();
+#endif
 			SDL_DestroyWindow(window);
 			SDL_FlushEvents(SDL_EVENT_WINDOW_FIRST, SDL_EVENT_WINDOW_LAST);
 			window = nullptr;
@@ -339,20 +359,63 @@ bool Window::createWindowAndContext(int x, int y, int w, int h, Uint32 windowfla
 			love::macos::setWindowSRGBColorSpace(window);
 #endif
 
+#ifdef LOVE_EMSCRIPTEN
+			EmscriptenWebGLContextAttributes wgl_attrs;
+			emscripten_webgl_init_context_attributes(&wgl_attrs);
+			wgl_attrs.alpha = EM_FALSE;
+			wgl_attrs.depth = EM_TRUE;
+			wgl_attrs.stencil = EM_TRUE;
+			wgl_attrs.antialias = EM_FALSE;
+			wgl_attrs.premultipliedAlpha = EM_FALSE;
+			wgl_attrs.preserveDrawingBuffer = EM_FALSE;
+			wgl_attrs.majorVersion = 2;
+			wgl_attrs.minorVersion = 0;
+			wgl_attrs.enableExtensionsByDefault = EM_TRUE;
+			wgl_attrs.explicitSwapControl = EM_TRUE;
+			wgl_attrs.proxyContextToMainThread = EMSCRIPTEN_WEBGL_CONTEXT_PROXY_FALLBACK;
+			wgl_attrs.renderViaOffscreenBackBuffer = EM_TRUE;
+
+			EMSCRIPTEN_WEBGL_CONTEXT_HANDLE wgl_ctx = emscripten_webgl_create_context("#canvas", &wgl_attrs);
+			if (wgl_ctx > 0)
+			{
+				if (emscripten_webgl_make_context_current(wgl_ctx) == EMSCRIPTEN_RESULT_SUCCESS)
+					glcontext = reinterpret_cast<SDL_GLContext>(static_cast<uintptr_t>(wgl_ctx));
+				else
+				{
+					emscripten_webgl_destroy_context(wgl_ctx);
+					contexterror = "emscripten_webgl_make_context_current failed";
+				}
+			}
+			else
+			{
+				contexterror = "emscripten_webgl_create_context failed";
+			}
+#else
 			glcontext = SDL_GL_CreateContext(window);
 
 			if (!glcontext)
 				contexterror = std::string(SDL_GetError());
+#endif
 
 			// Make sure the context's version is at least what we requested.
 			if (glcontext && !checkGLVersion(*attribs, glversion))
 			{
+#ifdef LOVE_EMSCRIPTEN
+				EMSCRIPTEN_WEBGL_CONTEXT_HANDLE bad_ctx =
+					static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(glcontext));
+				emscripten_webgl_make_context_current(0);
+				emscripten_webgl_destroy_context(bad_ctx);
+#else
 				SDL_GL_DestroyContext(glcontext);
+#endif
 				glcontext = nullptr;
 			}
 
 			if (!glcontext)
 			{
+#ifdef LOVE_EMSCRIPTEN
+				retrom_remove_event_listeners_sync();
+#endif
 				SDL_DestroyWindow(window);
 				window = nullptr;
 				return false;
@@ -492,15 +555,30 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 	SDLDisplayIDs displays;
 	int displaycount = displays.count;
 
-	f.displayindex = std::min(std::max(f.displayindex, 0), displaycount - 1);
+	if (displaycount > 0)
+		f.displayindex = std::min(std::max(f.displayindex, 0), displaycount - 1);
+	else
+		f.displayindex = 0;
 
 	// Use the desktop resolution if a width or height of 0 is specified.
 	if (width == 0 || height == 0)
 	{
-		const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(displays.ids[f.displayindex]);
-		width = mode->w;
-		height = mode->h;
+#ifdef LOVE_EMSCRIPTEN
+		retrom_get_desktop_size(&width, &height);
+#else
+		const SDL_DisplayMode *mode = displaycount > 0 ? SDL_GetDesktopDisplayMode(displays.ids[f.displayindex]) : nullptr;
+		if (mode)
+		{
+			width = mode->w;
+			height = mode->h;
+		}
+#endif
 	}
+
+#ifdef LOVE_EMSCRIPTEN
+	// Browser fullscreen is managed by the Retrom host shell, never SDL fullscreen.
+	f.fullscreen = false;
+#endif
 
 	// On Android, disable fullscreen first on window creation so it's
 	// possible to change the orientation by specifying portait width and
@@ -522,16 +600,18 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 	{
 		// The position needs to be in the global coordinate space.
 		SDL_Rect displaybounds = {};
-		SDL_GetDisplayBounds(displays.ids[f.displayindex], &displaybounds);
+		if (displaycount > 0)
+			SDL_GetDisplayBounds(displays.ids[f.displayindex], &displaybounds);
 		x += displaybounds.x;
 		y += displaybounds.y;
 	}
 	else
 	{
+		SDL_DisplayID disp = displaycount > 0 ? displays.ids[f.displayindex] : (SDL_DisplayID) 0;
 		if (f.centered)
-			x = y = SDL_WINDOWPOS_CENTERED_DISPLAY(displays.ids[f.displayindex]);
+			x = y = SDL_WINDOWPOS_CENTERED_DISPLAY(disp);
 		else
-			x = y = SDL_WINDOWPOS_UNDEFINED_DISPLAY(displays.ids[f.displayindex]);
+			x = y = SDL_WINDOWPOS_UNDEFINED_DISPLAY(disp);
 	}
 
 	Uint32 sdlflags = 0;
@@ -569,6 +649,7 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 	{
 		SDL_SetWindowMinimumSize(window, f.minwidth, f.minheight);
 
+#ifndef LOVE_EMSCRIPTEN
 		if (fsmode.w > 0 && fsmode.h > 0)
 			SDL_SetWindowFullscreenMode(window, &fsmode);
 		else
@@ -576,6 +657,7 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 
 		if (SDL_SetWindowFullscreen(window, (sdlflags & SDL_WINDOW_FULLSCREEN) != 0) && renderer == graphics::RENDERER_OPENGL)
 			SDL_GL_MakeCurrent(window, glcontext);
+#endif
 
 		// TODO: should we make this conditional, to avoid love.resize events when the size doesn't change?
 		SDL_SetWindowSize(window, width, height);
@@ -686,6 +768,10 @@ bool Window::setWindow(int width, int height, WindowSettings *settings)
 		this->settings.msaa = graphics->getBackbufferMSAA();
 	}
 
+#ifdef LOVE_EMSCRIPTEN
+	retrom_notify_size(pixelWidth, pixelHeight);
+#endif
+
 	// Set fullscreen when user requested it before.
 	// See above for explanation.
 #ifdef LOVE_ANDROID
@@ -717,6 +803,10 @@ bool Window::onSizeChanged(int width, int height)
 		fromPixels((double) pixelWidth, (double) pixelHeight, scaledw, scaledh);
 		graphics->backbufferChanged((int) scaledw, (int) scaledh, pixelWidth, pixelHeight);
 	}
+
+#ifdef LOVE_EMSCRIPTEN
+	retrom_notify_size(pixelWidth, pixelHeight);
+#endif
 
 	return true;
 }
@@ -775,10 +865,12 @@ void Window::updateSettings(const WindowSettings &newsettings, bool updateGraphi
 	settings.depth = newsettings.depth;
 
 	SDLDisplayIDs displayids;
-	const SDL_DisplayMode *dmode = SDL_GetCurrentDisplayMode(displayids.ids[settings.displayindex]);
+	const SDL_DisplayMode *dmode = (displayids.count > 0 && settings.displayindex >= 0 && settings.displayindex < displayids.count)
+		? SDL_GetCurrentDisplayMode(displayids.ids[settings.displayindex])
+		: nullptr;
 
 	// May be 0 if the refresh rate can't be determined.
-	settings.refreshrate = dmode->refresh_rate;
+	settings.refreshrate = dmode ? dmode->refresh_rate : 60.0;
 
 	// Update the viewport size now instead of waiting for event polling.
 	if (updateGraphicsViewport && graphics.get())
@@ -817,7 +909,14 @@ void Window::close(bool allowExceptions)
 
 	if (glcontext)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		EMSCRIPTEN_WEBGL_CONTEXT_HANDLE old_ctx =
+			static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(reinterpret_cast<uintptr_t>(glcontext));
+		emscripten_webgl_make_context_current(0);
+		emscripten_webgl_destroy_context(old_ctx);
+#else
 		SDL_GL_DestroyContext(glcontext);
+#endif
 		glcontext = nullptr;
 	}
 
@@ -831,6 +930,9 @@ void Window::close(bool allowExceptions)
 
 	if (window)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		retrom_remove_event_listeners_sync();
+#endif
 		SDL_DestroyWindow(window);
 		window = nullptr;
 
@@ -844,6 +946,11 @@ void Window::close(bool allowExceptions)
 
 bool Window::setFullscreen(bool fullscreen, FullscreenType fstype)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(fullscreen);
+	LOVE_UNUSED(fstype);
+	return false;
+#else
 	if (!window)
 		return false;
 
@@ -883,6 +990,7 @@ bool Window::setFullscreen(bool fullscreen, FullscreenType fstype)
 	}
 
 	return false;
+#endif
 }
 
 bool Window::setFullscreen(bool fullscreen)
@@ -946,6 +1054,10 @@ std::vector<Window::DisplayMode> Window::getFullscreenModes(int displayindex) co
 
 void Window::getDesktopDimensions(int displayindex, int &width, int &height) const
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(displayindex);
+	retrom_get_desktop_size(&width, &height);
+#else
 	const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(GetSDLDisplayIDForIndex(displayindex));
 	if (mode != nullptr)
 	{
@@ -958,6 +1070,7 @@ void Window::getDesktopDimensions(int displayindex, int &width, int &height) con
 		width = 0;
 		height = 0;
 	}
+#endif
 }
 
 void Window::setPosition(int x, int y, int displayindex, bool waitForSync)
@@ -966,6 +1079,8 @@ void Window::setPosition(int x, int y, int displayindex, bool waitForSync)
 		return;
 
 	SDLDisplayIDs displayids;
+	if (displayids.count <= 0)
+		return;
 
 	displayindex = std::min(std::max(displayindex, 0), displayids.count - 1);
 
@@ -1095,6 +1210,9 @@ void Window::setVSync(int vsync)
 {
 	if (glcontext != nullptr)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		g_em_vsync = vsync < 0 ? 1 : vsync;
+#else
 		SDL_GL_SetSwapInterval(vsync);
 
 		// Check if adaptive vsync was requested but not supported, and fall
@@ -1106,6 +1224,7 @@ void Window::setVSync(int vsync)
 			if (actualvsync != -1)
 				SDL_GL_SetSwapInterval(1);
 		}
+#endif
 	}
 
 #ifdef LOVE_GRAPHICS_VULKAN
@@ -1129,9 +1248,13 @@ int Window::getVSync() const
 {
 	if (glcontext != nullptr)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		return g_em_vsync;
+#else
 		int interval = 0;
 		SDL_GL_GetSwapInterval(&interval);
 		return interval;
+#endif
 	}
 
 #if defined(LOVE_GRAPHICS_METAL)
@@ -1220,6 +1343,13 @@ void Window::swapBuffers()
 {
 	if (glcontext)
 	{
+#ifdef LOVE_EMSCRIPTEN
+		retrom_on_frame_presented(pixelWidth, pixelHeight);
+		emscripten_webgl_commit_frame();
+		retrom_pace_vsync(getVSync());
+		retrom_check_pause_or_shutdown();
+		return;
+#endif
 #ifdef LOVE_WINDOWS
 		bool useDwmFlush = false;
 		int swapInterval = getVSync();
@@ -1448,14 +1578,25 @@ SDL_MessageBoxFlags Window::convertMessageBoxType(MessageBoxType type) const
 
 bool Window::showMessageBox(const std::string &title, const std::string &message, MessageBoxType type, bool attachtowindow)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(type);
+	LOVE_UNUSED(attachtowindow);
+	fprintf(stderr, "[love] %s: %s\n", title.c_str(), message.c_str());
+	return false;
+#else
 	SDL_MessageBoxFlags flags = convertMessageBoxType(type);
 	SDL_Window *sdlwindow = attachtowindow ? window : nullptr;
 
 	return SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), sdlwindow);
+#endif
 }
 
 int Window::showMessageBox(const MessageBoxData &data)
 {
+#ifdef LOVE_EMSCRIPTEN
+	fprintf(stderr, "[love] %s: %s\n", data.title.c_str(), data.message.c_str());
+	return data.escapeButtonIndex >= 0 ? data.escapeButtonIndex : 0;
+#else
 	SDL_MessageBoxData sdldata = {};
 
 	sdldata.flags = convertMessageBoxType(data.type);
@@ -1489,6 +1630,7 @@ int Window::showMessageBox(const MessageBoxData &data)
 	SDL_ShowMessageBox(&sdldata, &pressedbutton);
 
 	return pressedbutton;
+#endif
 }
 
 // As of a SDL3 prerelease, a lot of SDL file dialog parameters need to persist
@@ -1559,6 +1701,15 @@ void Window::handleSDLEvent(const SDL_Event &event)
 
 void Window::showFileDialog(const FileDialogData &data, FileDialogCallback callback, void *context)
 {
+#ifdef LOVE_EMSCRIPTEN
+	LOVE_UNUSED(data);
+	if (callback)
+	{
+		std::vector<std::string> empty;
+		callback(context, empty, nullptr, "File dialogs are not supported in WebAssembly");
+	}
+	return;
+#else
 	SDL_FileDialogType sdltype = SDL_FILEDIALOG_OPENFILE;
 	switch (data.type)
 	{
@@ -1615,6 +1766,7 @@ void Window::showFileDialog(const FileDialogData &data, FileDialogCallback callb
 	SDL_SetBooleanProperty(state->props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, data.multiSelect);
 
 	SDL_ShowFileDialogWithProperties(sdltype, fileDialogCallbackSDL, state, state->props);
+#endif
 }
 
 void Window::requestAttention(bool continuous)

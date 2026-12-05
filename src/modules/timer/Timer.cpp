@@ -31,7 +31,7 @@
 #elif defined(LOVE_MACOS) || defined(LOVE_IOS)
 #include <mach/mach_time.h>
 #include <sys/time.h>
-#elif defined(LOVE_LINUX)
+#elif defined(LOVE_LINUX) || defined(LOVE_EMSCRIPTEN)
 #include <unistd.h>
 #include <time.h>
 #include <sys/time.h>
@@ -103,7 +103,7 @@ double Timer::getAverageDelta() const
 	return averageDelta;
 }
 
-#if defined(LOVE_LINUX)
+#if defined(LOVE_LINUX) || defined(LOVE_EMSCRIPTEN)
 
 static inline timespec getTimeOfDay()
 {
